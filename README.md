@@ -1,5 +1,7 @@
 # E-commerce Microservices (Spring Cloud)
 
+![Build](https://github.com/suhailali123/ecommerce-microservices-spring-cloud/actions/workflows/build.yml/badge.svg)
+
 Event-driven Spring Boot and Spring Cloud microservices for placing orders, processing
 payments and sending notifications, secured with Keycloak (OAuth 2.0 / OpenID Connect) and
 run locally with Docker Compose.
