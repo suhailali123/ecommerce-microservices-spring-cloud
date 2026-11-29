@@ -111,7 +111,28 @@ Verified behaviour:
 | Gateway, tampered token | 401 |
 | Product, order or customer service called directly without a token | 401 |
 | Place an order with a `testuser` token | 200 |
+## Resilience
 
+Calls from the order service to the customer, product and payment services use Resilience4j,
+configured in `order-service.yml`:
+
+| Call | Timeouts | Circuit breaker | Retry |
+|---|---|---|---|
+| Customer lookup (read) | 2 s connect, 5 s read | yes | up to 3 attempts with backoff |
+| Product purchase (changes stock) | 2 s connect, 5 s read | yes | none, not idempotent |
+| Payment request (moves money) | 2 s connect, 5 s read | yes | none, not idempotent |
+
+- A breaker opens when at least half of the last 10 calls fail (minimum 5 calls). It stays open for
+  10 seconds, then lets 3 test calls through.
+- Only network errors and 5xx answers count as failures; 4xx answers (for example insufficient stock)
+  pass through with their own status.
+- When a dependency is down, the order service returns `503 Service Unavailable` with a
+  `Retry-After` header instead of a 500.
+- Calls run on the request thread, so the caller's token relay keeps working.
+
+Verified behaviour: with the product service stopped, orders return 503 and the breaker opens;
+after it restarts, orders succeed again within about 15 seconds; ordering a product with no stock
+returns 400.
 ## Try it
 
 1. Get a token (the password grant is used here for local testing only):
@@ -177,6 +198,8 @@ These changes were made before the first commit, apart from the build fix and th
 - Keycloak runs in dev mode, and the test users and passwords are for local use.
 - Trace context is not yet propagated across every HTTP client and Kafka producer/consumer.
 - Tests are limited to context-load checks so far.
+- If payment fails after the product purchase succeeded, the stock is not restored (compensation is planned).
+- Purchase and payment calls are never retried because they are not idempotent.
 
 ## Roadmap
 - Service-account tokens (client credentials) for calls that are not made on behalf of a user
@@ -184,6 +207,8 @@ These changes were made before the first commit, apart from the build fix and th
 - Transactional outbox pattern for reliable event publishing
 - Unit and integration tests (JUnit 5, Mockito, Testcontainers)
 - React front end for order placement
-
+- Compensation: restore stock when payment fails
+- Idempotency keys for order, purchase and payment requests
+- Kafka retries with a dead-letter topic and duplicate-safe notifications
 ## Credits
 Architecture based on a public Spring Cloud tutorial series, then upgraded, debugged and extended by me.
