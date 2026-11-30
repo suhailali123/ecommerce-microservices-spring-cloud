@@ -23,6 +23,7 @@ Client → API Gateway (:8222) → Order Service (:8070) ──Kafka (:9092)─�
 ## Tech stack
 - **Runtime:** Java 17, Spring Boot 4.1.2, Spring Cloud (Config, Eureka, Gateway MVC, OpenFeign, LoadBalancer)
 - **Security:** Keycloak 24.0.1, Spring Security OAuth2 resource server (JWT)
+- **Resilience:** Resilience4j circuit breakers, HTTP timeouts, 503 / Retry-After handling
 - **Messaging:** Apache Kafka 7.5 (Confluent) with Zookeeper
 - **Databases:** PostgreSQL 16 and MongoDB 7.0; Flyway migrations in the product service
 - **Observability and email:** Micrometer Tracing (Brave) + Zipkin, MailDev with HTML email templates
