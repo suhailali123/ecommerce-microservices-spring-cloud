@@ -13,6 +13,8 @@ import org.sla.ecommerce.payment.PaymentRequest;
 import org.sla.ecommerce.product.ProductClient;
 import org.sla.ecommerce.product.PurchaseRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -98,5 +100,17 @@ public class OrderService {
         return purchasedProducts.stream()
                 .map(product -> product.price().multiply(BigDecimal.valueOf(product.quantity())))
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+    public Page<OrderResponse> findAllOrders(Pageable pageable) {
+        return this.repository.findAll(pageable)
+                .map(this.mapper::fromOrder);
+    }
+
+    public OrderResponse findByReference(String reference) {
+        return this.repository.findByReference(reference)
+                .map(this.mapper::fromOrder)
+                .orElseThrow(() -> new EntityNotFoundException(
+                        String.format("No order found with reference: %s", reference)
+                ));
     }
 }

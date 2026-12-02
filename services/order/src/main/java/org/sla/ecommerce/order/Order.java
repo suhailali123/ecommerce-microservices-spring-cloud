@@ -1,14 +1,6 @@
 package org.sla.ecommerce.order;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.EntityListeners;
-import jakarta.persistence.EnumType;
-import jakarta.persistence.Enumerated;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.Id;
-import jakarta.persistence.OneToMany;
-import jakarta.persistence.Table;
+import jakarta.persistence.*;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -30,7 +22,14 @@ import java.util.List;
 @Setter
 @Entity
 @EntityListeners(AuditingEntityListener.class)
-@Table(name = "customer_order")
+@Table(
+        name = "customer_order",
+        indexes = {
+                @Index(name = "idx_customer_order_reference", columnList = "reference"),
+                @Index(name = "idx_customer_order_customer_id", columnList = "customer_id"),
+                @Index(name = "idx_customer_order_created_date", columnList = "created_date")
+        }
+)
 public class Order {
 
     @Id
