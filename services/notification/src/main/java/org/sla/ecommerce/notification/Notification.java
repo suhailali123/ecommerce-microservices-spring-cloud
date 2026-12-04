@@ -8,6 +8,7 @@ import lombok.Setter;
 import org.sla.ecommerce.kafka.order.OrderConfirmation;
 import org.sla.ecommerce.kafka.payment.PaymentConfirmation;
 import org.springframework.data.annotation.Id;
+import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.mapping.Document;
 
 import java.time.LocalDateTime;
@@ -22,6 +23,10 @@ public class Notification {
 
     @Id
     private String id;
+
+    @Indexed(unique = true, sparse = true)
+    private String dedupKey;
+
     private NotificationType type;
     private LocalDateTime notificationDate;
     private OrderConfirmation orderConfirmation;

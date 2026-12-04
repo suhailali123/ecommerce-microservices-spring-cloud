@@ -2,6 +2,10 @@ server:
   port: 8070
 
 spring:
+  data:
+    web:
+      pageable:
+        serialization-mode: via-dto
   datasource:
     url: jdbc:postgresql://localhost:5432/order
     username: postgres

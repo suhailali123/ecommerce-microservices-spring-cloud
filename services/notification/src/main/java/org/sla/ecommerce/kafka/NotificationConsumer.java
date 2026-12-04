@@ -8,6 +8,7 @@ import org.sla.ecommerce.kafka.order.OrderConfirmation;
 import org.sla.ecommerce.kafka.payment.PaymentConfirmation;
 import org.sla.ecommerce.notification.Notification;
 import org.sla.ecommerce.notification.NotificationRepository;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Service;
 
@@ -27,40 +28,70 @@ public class NotificationConsumer {
 
     @KafkaListener(topics = "payment-topic", groupId = "paymentGroup")
     public void consumePaymentSuccessNotifications(PaymentConfirmation paymentConfirmation) throws MessagingException {
+        String orderRef = paymentConfirmation.orderReference();
+        String dedupKey = PAYMENT_CONFIRMATION.name() + ":" + orderRef;
         log.info(format("Consuming the message from payment-topic Topic:: %s", paymentConfirmation));
-        repository.save(
-                Notification.builder()
-                        .type(PAYMENT_CONFIRMATION)
-                        .notificationDate(LocalDateTime.now())
-                        .paymentConfirmation(paymentConfirmation)
-                        .build()
-        );
+
+        if (orderRef != null && repository.existsByDedupKey(dedupKey)) {
+            log.warn("Duplicate payment-topic message skipped for orderReference={}", orderRef);
+            return;
+        }
+
+        try {
+            repository.save(
+                    Notification.builder()
+                            .dedupKey(orderRef != null ? dedupKey : null)
+                            .type(PAYMENT_CONFIRMATION)
+                            .notificationDate(LocalDateTime.now())
+                            .paymentConfirmation(paymentConfirmation)
+                            .build()
+            );
+        } catch (DuplicateKeyException ex) {
+            log.warn("Concurrent duplicate payment-topic message caught for orderReference={}", orderRef);
+            return;
+        }
+
         var customerName = paymentConfirmation.customerFirstname() + " " + paymentConfirmation.customerLastname();
         emailService.sendPaymentSuccessEmail(
                 paymentConfirmation.customerEmail(),
                 customerName,
                 paymentConfirmation.amount(),
-                paymentConfirmation.orderReference()
+                orderRef
         );
     }
 
     @KafkaListener(topics = "order-topic", groupId = "orderGroup")
     public void consumeOrderConfirmationNotifications(OrderConfirmation orderConfirmation) throws MessagingException {
+        String orderRef = orderConfirmation.orderReference();
+        String dedupKey = ORDER_CONFIRMATION.name() + ":" + orderRef;
         log.info(format("Consuming the message from order-topic Topic:: %s", orderConfirmation));
-        var saved = repository.save(
-                Notification.builder()
-                        .type(ORDER_CONFIRMATION)
-                        .notificationDate(LocalDateTime.now())
-                        .orderConfirmation(orderConfirmation)
-                        .build()
-        );
-        log.info("Saved notification in MongoDB with id={}", saved.getId());
+
+        if (orderRef != null && repository.existsByDedupKey(dedupKey)) {
+            log.warn("Duplicate order-topic message skipped for orderReference={}", orderRef);
+            return;
+        }
+
+        try {
+            var saved = repository.save(
+                    Notification.builder()
+                            .dedupKey(orderRef != null ? dedupKey : null)
+                            .type(ORDER_CONFIRMATION)
+                            .notificationDate(LocalDateTime.now())
+                            .orderConfirmation(orderConfirmation)
+                            .build()
+            );
+            log.info("Saved notification in MongoDB with id={}", saved.getId());
+        } catch (DuplicateKeyException ex) {
+            log.warn("Concurrent duplicate order-topic message caught for orderReference={}", orderRef);
+            return;
+        }
+
         var customerName = orderConfirmation.customer().firstname() + " " + orderConfirmation.customer().lastname();
         emailService.sendOrderConfirmationEmail(
                 orderConfirmation.customer().email(),
                 customerName,
                 orderConfirmation.totalAmount(),
-                orderConfirmation.orderReference(),
+                orderRef,
                 orderConfirmation.products()
         );
     }

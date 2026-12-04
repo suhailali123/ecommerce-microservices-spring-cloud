@@ -1,24 +1,31 @@
 server:
   port: 8040
 
-
 spring:
   mongodb:
     uri: mongodb://suhail:123456@localhost:27017/notification?authSource=admin
   data:
     mongodb:
       uri: mongodb://suhail:123456@localhost:27017/notification?authSource=admin
+      auto-index-creation: true
 
   kafka:
     bootstrap-servers: localhost:9092
     consumer:
       group-id: notification-group
       auto-offset-reset: earliest
+      enable-auto-commit: false
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
       properties:
         spring.json.trusted.packages: "*"
         spring.json.type.mapping: paymentConfirmation:org.sla.ecommerce.kafka.payment.PaymentConfirmation,orderConfirmation:org.sla.ecommerce.kafka.order.OrderConfirmation
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+    listener:
+      ack-mode: record
+
   mail:
     host: localhost
     port: 1025
