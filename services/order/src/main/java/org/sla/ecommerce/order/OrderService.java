@@ -11,6 +11,8 @@ import org.sla.ecommerce.payment.PaymentRequest;
 import org.sla.ecommerce.product.PurchaseRequest;
 import org.sla.ecommerce.resilience.DownstreamServices;
 import org.springframework.stereotype.Service;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -71,11 +73,11 @@ public class OrderService {
         return order.getId();
     }
 
-    public List<OrderResponse> findAllOrders() {
-        return this.repository.findAll()
-                .stream()
-                .map(this.mapper::fromOrder)
-                .collect(Collectors.toList());
+    public Page<OrderResponse> findAllOrders(String customerId, Pageable pageable) {
+        Page<Order> page = (customerId == null || customerId.isBlank())
+                ? this.repository.findAll(pageable)
+                : this.repository.findByCustomerId(customerId, pageable);
+        return page.map(this.mapper::fromOrder);
     }
 
     public OrderResponse findById(Integer id) {
@@ -94,5 +96,17 @@ public class OrderService {
         return purchasedProducts.stream()
                 .map(product -> product.price().multiply(BigDecimal.valueOf(product.quantity())))
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+    public Page<OrderResponse> findAllOrders(Pageable pageable) {
+        return this.repository.findAll(pageable)
+                .map(this.mapper::fromOrder);
+    }
+
+    public OrderResponse findByReference(String reference) {
+        return this.repository.findByReference(reference)
+                .map(this.mapper::fromOrder)
+                .orElseThrow(() -> new EntityNotFoundException(
+                        String.format("No order found with reference: %s", reference)
+                ));
     }
 }
