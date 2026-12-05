@@ -45,3 +45,30 @@ management:
   zipkin:
     tracing:
       endpoint: http://localhost:9411/api/v2/spans
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        automatic-transition-from-open-to-half-open-enabled: true
+        record-failure-predicate: org.sla.ecommerce.resilience.TransientFailurePredicate
+    instances:
+      customer:
+        base-config: default
+      product:
+        base-config: default
+      payment:
+        base-config: default
+  retry:
+    instances:
+      customer:
+        max-attempts: 3
+        wait-duration: 300ms
+        enable-exponential-backoff: true
+        exponential-backoff-multiplier: 2
+        retry-exception-predicate: org.sla.ecommerce.resilience.TransientFailurePredicate

@@ -2,16 +2,14 @@ package org.sla.ecommerce.order;
 
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
-import org.sla.ecommerce.customer.CustomerClient;
 import org.sla.ecommerce.exception.BusinessException;
 import org.sla.ecommerce.kafka.OrderConfirmation;
 import org.sla.ecommerce.kafka.OrderProducer;
 import org.sla.ecommerce.orderline.OrderLineRequest;
 import org.sla.ecommerce.orderline.OrderLineService;
-import org.sla.ecommerce.payment.PaymentClient;
 import org.sla.ecommerce.payment.PaymentRequest;
-import org.sla.ecommerce.product.ProductClient;
 import org.sla.ecommerce.product.PurchaseRequest;
+import org.sla.ecommerce.resilience.DownstreamServices;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -25,18 +23,16 @@ public class OrderService {
 
     private final OrderRepository repository;
     private final OrderMapper mapper;
-    private final CustomerClient customerClient;
-    private final PaymentClient paymentClient;
-    private final ProductClient productClient;
+    private final DownstreamServices downstream;
     private final OrderLineService orderLineService;
     private final OrderProducer orderProducer;
 
     @Transactional
     public Integer createOrder(OrderRequest request) {
-        var customer = this.customerClient.findCustomerById(request.customerId())
+        var customer = this.downstream.findCustomer(request.customerId())
                 .orElseThrow(() -> new BusinessException("Cannot create order:: No customer exists with the provided ID"));
 
-        var purchasedProducts = productClient.purchaseProducts(request.products());
+        var purchasedProducts = downstream.purchaseProducts(request.products());
 
         BigDecimal totalAmount = calculateOrderAmount(purchasedProducts, request.amount());
 
@@ -60,7 +56,7 @@ public class OrderService {
                 order.getReference(),
                 customer
         );
-        paymentClient.requestOrderPayment(paymentRequest);
+        downstream.requestPayment(paymentRequest);
 
         orderProducer.sendOrderConfirmation(
                 new OrderConfirmation(
