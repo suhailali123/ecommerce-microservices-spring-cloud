@@ -25,9 +25,8 @@ import java.util.List;
 @Table(
         name = "customer_order",
         indexes = {
-                @Index(name = "idx_customer_order_reference", columnList = "reference"),
                 @Index(name = "idx_customer_order_customer_id", columnList = "customer_id"),
-                @Index(name = "idx_customer_order_created_date", columnList = "created_date")
+                @Index(name = "idx_customer_order_created_date", columnList = "created_date DESC")
         }
 )
 public class Order {

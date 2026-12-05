@@ -77,11 +77,11 @@ public class OrderService {
         return order.getId();
     }
 
-    public List<OrderResponse> findAllOrders() {
-        return this.repository.findAll()
-                .stream()
-                .map(this.mapper::fromOrder)
-                .collect(Collectors.toList());
+    public Page<OrderResponse> findAllOrders(String customerId, Pageable pageable) {
+        Page<Order> page = (customerId == null || customerId.isBlank())
+                ? this.repository.findAll(pageable)
+                : this.repository.findByCustomerId(customerId, pageable);
+        return page.map(this.mapper::fromOrder);
     }
 
     public OrderResponse findById(Integer id) {

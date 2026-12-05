@@ -1,6 +1,8 @@
 package org.sla.ecommerce.orderline;
 
 import jakarta.persistence.Entity;
+import jakarta.persistence.Table;
+import jakarta.persistence.Index;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
@@ -18,6 +20,7 @@ import org.sla.ecommerce.order.Order;
 @Getter
 @Setter
 @Entity
+@Table(name = "order_line", indexes = @Index(name = "idx_order_line_order_id", columnList = "order_id"))
 public class OrderLine {
 
     @Id
