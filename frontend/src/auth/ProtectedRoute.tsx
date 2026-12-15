@@ -1,8 +1,9 @@
 import { Navigate, useLocation } from 'react-router-dom'
+import type { ReactNode } from 'react'
 import { useAuth } from './AuthProvider'
 
 type ProtectedRouteProps = {
-  children: React.ReactNode
+  children: ReactNode
 }
 
 export function ProtectedRoute({ children }: ProtectedRouteProps) {
