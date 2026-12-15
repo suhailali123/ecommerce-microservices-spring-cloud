@@ -1,22 +1,11 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useState,
-  type ReactNode,
-} from 'react'
+import { useCallback, useState, type ReactNode } from 'react'
+import { ToastContext, type ToastKind } from './ToastContext'
 
 type ToastMessage = {
   id: number
   message: string
-  kind: 'success' | 'error'
+  kind: ToastKind
 }
-
-type ToastContextValue = {
-  notify: (message: string, kind?: ToastMessage['kind']) => void
-}
-
-const ToastContext = createContext<ToastContextValue | null>(null)
 
 type ToastProviderProps = {
   children: ReactNode
@@ -25,7 +14,7 @@ type ToastProviderProps = {
 export function ToastProvider({ children }: ToastProviderProps) {
   const [messages, setMessages] = useState<ToastMessage[]>([])
   const notify = useCallback(
-    (message: string, kind: ToastMessage['kind'] = 'success') => {
+    (message: string, kind: ToastKind = 'success') => {
       const id = Date.now() + Math.random()
       setMessages((current) => [...current, { id, message, kind }])
       window.setTimeout(
@@ -37,7 +26,7 @@ export function ToastProvider({ children }: ToastProviderProps) {
   )
 
   return (
-    <ToastContext.Provider value={{ notify }}>
+    <ToastContext.Provider value={notify}>
       {children}
       <div
         aria-live="polite"
@@ -57,12 +46,4 @@ export function ToastProvider({ children }: ToastProviderProps) {
       </div>
     </ToastContext.Provider>
   )
-}
-
-export function useToast() {
-  const toast = useContext(ToastContext)
-  if (!toast) {
-    throw new Error('useToast must be used within ToastProvider')
-  }
-  return toast.notify
 }

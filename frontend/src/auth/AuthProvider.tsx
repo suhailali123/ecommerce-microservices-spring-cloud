@@ -1,27 +1,14 @@
 import Keycloak, { type KeycloakProfile } from 'keycloak-js'
 import {
-  createContext,
   useCallback,
-  useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
 } from 'react'
+import { AuthContext, type AuthContextValue } from './AuthContext'
 import { registerAccessTokenProvider } from './tokenProvider'
-
-export type AuthContextValue = {
-  authenticated: boolean
-  initializing: boolean
-  profile: KeycloakProfile | null
-  roles: string[]
-  error: Error | null
-  login: (redirectTo?: string) => Promise<void>
-  logout: () => Promise<void>
-  refreshToken: () => Promise<string | undefined>
-}
-
-export const AuthContext = createContext<AuthContextValue | null>(null)
 
 type AuthProviderProps = {
   children: ReactNode
@@ -35,8 +22,16 @@ function createKeycloak() {
   })
 }
 
+function getStringClaim(claims: unknown, claimName: string) {
+  if (typeof claims !== 'object' || claims === null) {
+    return undefined
+  }
+  const value = Reflect.get(claims, claimName)
+  return typeof value === 'string' ? value : undefined
+}
+
 export function AuthProvider({ children }: AuthProviderProps) {
-  const [keycloak] = useState(createKeycloak)
+  const keycloak = useMemo(() => createKeycloak(), [])
   const [authenticated, setAuthenticated] = useState(false)
   const [initializing, setInitializing] = useState(true)
   const [profile, setProfile] = useState<KeycloakProfile | null>(null)
@@ -73,13 +68,16 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
         setAuthenticated(isAuthenticated)
         if (isAuthenticated) {
-          const [userProfile] = await Promise.all([
-            keycloak.loadUserProfile(),
-          ])
-          if (active) {
-            setProfile(userProfile)
-            setRoles(keycloak.realmAccess?.roles ?? [])
-          }
+          const claims: unknown = keycloak.tokenParsed
+          setProfile({
+            id: keycloak.subject,
+            username:
+              getStringClaim(claims, 'preferred_username') ?? keycloak.subject,
+            email: getStringClaim(claims, 'email'),
+            firstName: getStringClaim(claims, 'given_name'),
+            lastName: getStringClaim(claims, 'family_name'),
+          })
+          setRoles(keycloak.realmAccess?.roles ?? [])
         }
       })
       .catch((cause: unknown) => {
@@ -97,6 +95,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
         }
       })
 
+    // Keycloak exposes these lifecycle handlers as mutable instance properties.
+    // oxlint-disable-next-line react/immutability
     keycloak.onAuthLogout = () => {
       if (active) {
         setAuthenticated(false)
@@ -104,6 +104,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         setRoles([])
       }
     }
+    // oxlint-disable-next-line react/immutability
     keycloak.onTokenExpired = () => {
       void refreshToken().catch((cause: unknown) => {
         if (active) {
@@ -144,12 +145,4 @@ export function AuthProvider({ children }: AuthProviderProps) {
   }
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
-}
-
-export function useAuth() {
-  const auth = useContext(AuthContext)
-  if (!auth) {
-    throw new Error('useAuth must be used within AuthProvider')
-  }
-  return auth
 }

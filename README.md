@@ -73,12 +73,36 @@ config-server → discovery → gateway → customer, product, payment, order �
 
 | UI | URL |
 |---|---|
+| React storefront | http://localhost:5173 |
 | Eureka dashboard | http://localhost:8761 |
 | Keycloak admin | http://localhost:9098 |
 | MailDev inbox | http://localhost:1080 |
 | Zipkin | http://localhost:9411 |
 | Mongo Express | http://localhost:8081 |
 | pgAdmin | http://localhost:5050 |
+
+## Front end
+
+The React + TypeScript storefront calls the API Gateway at `http://localhost:8222`.
+Run it from the repository root:
+
+```powershell
+cd frontend
+Copy-Item .env.example .env
+npm install
+npm run dev
+```
+
+Open http://localhost:5173 and sign in through Keycloak. The realm client is
+`ecommerce-client`; the local `testuser` can browse and place orders, while
+`adminuser` can also create products. Checkout requires an existing customer ID.
+The backend order request field is `reference`; the UI generates a unique reference.
+Customer profiles and order history are looked up by customer ID because the backend
+does not currently associate Keycloak users with customer records.
+
+To apply the local redirect URI and web-origin settings, re-import
+`keycloak/ecommerce-realm.json` (or update the `ecommerce-client` settings in Keycloak)
+for an existing realm. `npm test` runs the frontend unit and request-mocking tests.
 
 All credentials in this project are for local development only. Change them for any shared environment.
 
@@ -221,7 +245,7 @@ These changes were made before the first commit, apart from the build fix and th
 - Role rules in the downstream services
 - Transactional outbox pattern for reliable event publishing
 - Unit and integration tests (JUnit 5, Mockito, Testcontainers)
-- React front end for order placement
+- [x] React front end for order placement
 - Compensation: restore stock when payment fails
 - Idempotency keys for order, purchase and payment requests
 - Kafka retries with a dead-letter topic and duplicate-safe notifications

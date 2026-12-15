@@ -1,10 +1,10 @@
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import apiClient from '../api/client'
-import { getHttpStatus, getRequestErrorMessage } from '../api/errors'
-import { useCart } from '../cart/CartProvider'
-import { useToast } from '../components/ToastProvider'
+import { useCart } from '../cart/CartContext'
+import { useToast } from '../components/ToastContext'
 import type { OrderRequest, PaymentMethod } from '../types/api'
+import { checkoutErrorMessage, createOrderReference } from './checkoutUtils'
 
 const paymentMethods: PaymentMethod[] = [
   'PAYPAL',
@@ -13,25 +13,6 @@ const paymentMethods: PaymentMethod[] = [
   'MASTER_CARD',
   'BITCOIN',
 ]
-
-export function createOrderReference() {
-  return `ORD-${globalThis.crypto.randomUUID()}`
-}
-
-export function checkoutErrorMessage(error: unknown) {
-  switch (getHttpStatus(error)) {
-    case 400:
-      return 'The order was rejected. Check the customer ID, product stock, and order details.'
-    case 401:
-      return 'Your session expired. Sign in again before placing this order.'
-    case 403:
-      return 'You do not have permission to place this order.'
-    case 503:
-      return 'A backend service is temporarily unavailable. Please try again shortly.'
-    default:
-      return `Could not place the order: ${getRequestErrorMessage(error)}`
-  }
-}
 
 function Checkout() {
   const { items, total, clear } = useCart()
@@ -91,6 +72,7 @@ function Checkout() {
         <label className="block">
           <span className="mb-1 block font-medium">Customer ID</span>
           <input
+            aria-label="Customer ID"
             autoComplete="off"
             className="w-full rounded border border-gray-300 px-3 py-2"
             onChange={(event) => setCustomerId(event.target.value)}

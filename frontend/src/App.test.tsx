@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { describe, expect, it, vi } from 'vitest'
 import App from './App'
-import { AuthContext, type AuthContextValue } from './auth/AuthProvider'
+import { AuthContext, type AuthContextValue } from './auth/AuthContext'
 
 const authValue: AuthContextValue = {
   authenticated: false,

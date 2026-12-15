@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import apiClient from '../api/client'
 import { getRequestErrorMessage } from '../api/errors'
-import { useToast } from '../components/ToastProvider'
+import { useToast } from '../components/ToastContext'
 import type { ProductRequest } from '../types/api'
 
 function AdminAddProduct() {
@@ -12,9 +12,9 @@ function AdminAddProduct() {
   const [form, setForm] = useState<ProductRequest>({
     name: '',
     description: '',
-    availableQuantity: 1,
-    price: 0.01,
-    categoryId: 1,
+    availableQuantity: 0,
+    price: 0,
+    categoryId: 0,
   })
   const createProduct = useMutation({
     mutationFn: async (request: ProductRequest) => {
@@ -27,9 +27,9 @@ function AdminAddProduct() {
       setForm({
         name: '',
         description: '',
-        availableQuantity: 1,
-        price: 0.01,
-        categoryId: 1,
+        availableQuantity: 0,
+        price: 0,
+        categoryId: 0,
       })
       setFormError(null)
     },
@@ -58,6 +58,9 @@ function AdminAddProduct() {
       <h1 className="text-3xl font-semibold">Add product</h1>
       <p className="mt-2 text-gray-600">
         Product creation is restricted to the ADMIN role.
+      </p>
+      <p className="mt-1 text-sm text-gray-600">
+        Use an existing category ID; the backend has no category-list endpoint.
       </p>
       <form className="mt-6 space-y-4 rounded-lg border bg-white p-6" onSubmit={submit}>
         <label className="block">

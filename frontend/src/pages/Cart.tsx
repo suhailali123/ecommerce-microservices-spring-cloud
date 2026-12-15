@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom'
-import { useCart } from '../cart/CartProvider'
+import { useCart } from '../cart/CartContext'
 
 function Cart() {
   const { items, total, updateQuantity, remove } = useCart()
@@ -35,9 +35,18 @@ function Cart() {
                       className="w-20 rounded border border-gray-300 px-2 py-1"
                       max={Math.floor(product.availableQuantity)}
                       min={1}
-                      onChange={(event) =>
-                        updateQuantity(product.id, Number(event.target.value))
-                      }
+                      onChange={(event) => {
+                        const rawQuantity = event.target.value
+                        const nextQuantity = Number(rawQuantity)
+                        if (
+                          rawQuantity &&
+                          Number.isInteger(nextQuantity) &&
+                          nextQuantity > 0 &&
+                          nextQuantity <= product.availableQuantity
+                        ) {
+                          updateQuantity(product.id, nextQuantity)
+                        }
+                      }}
                       type="number"
                       value={quantity}
                     />

@@ -3,8 +3,8 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import apiClient from '../api/client'
 import { getHttpStatus } from '../api/errors'
-import { useCart } from '../cart/CartProvider'
-import { useToast } from '../components/ToastProvider'
+import { useCart } from '../cart/CartContext'
+import { useToast } from '../components/ToastContext'
 import type { Product } from '../types/api'
 
 function Home() {
@@ -97,12 +97,7 @@ function Home() {
               <p className="text-sm font-medium text-blue-800">{product.categoryName}</p>
               <h2 className="mt-1 text-xl font-semibold">{product.name}</h2>
               <p className="mt-2 flex-1 text-sm text-gray-600">{product.description}</p>
-              <p className="mt-4 text-lg font-semibold">
-                {product.price.toLocaleString(undefined, {
-                  style: 'currency',
-                  currency: 'USD',
-                })}
-              </p>
+              <p className="mt-4 text-lg font-semibold">Price: {product.price.toFixed(2)}</p>
               <p className="text-sm text-gray-500">
                 Available: {product.availableQuantity}
               </p>

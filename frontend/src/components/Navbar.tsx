@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom'
-import { useAuth } from '../auth/AuthProvider'
+import { useAuth } from '../auth/AuthContext'
 import { hasRole } from '../auth/roles'
-import { useCart } from '../cart/CartProvider'
+import { useCart } from '../cart/CartContext'
 
 function Navbar() {
   const { authenticated, profile, roles, login, logout } = useAuth()
