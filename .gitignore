@@ -3,3 +3,4 @@ target/
 *.iml
 .env
 HELP.md
+seed/customer-ids.txt
