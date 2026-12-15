@@ -9,11 +9,16 @@ run locally with Docker Compose.
 ## Architecture
 
 ```
-Client → API Gateway (:8222) → Order Service (:8070) ──Kafka (:9092)──► Notification Service (:8040)
-                                   │                                         ▲   ├─► MailDev (:1080 UI / :1025 SMTP)
-                                   ├─► Customer Service (:8090)              │   └─► MongoDB (:27017, db: notification)
-                                   ├─► Product Service (:8050)               │
-                                   └─► Payment Service (:8060) ──Kafka───────┘
+React + TypeScript (:5173) ──Keycloak JWT──► API Gateway (:8222)
+                                                  ├──► Customer (:8090) ──► MongoDB (:27017, db: customer)
+                                                  ├──► Product (:8050) ───► PostgreSQL (:5432, db: product)
+                                                  ├──► Order (:8070) ─────► PostgreSQL (:5432, db: order)
+                                                  │                         calls Customer, Product, Payment
+                                                  │       └──Kafka (:9092)──► Notification (:8040)
+                                                  │                                  ├─► MailDev (:1080 UI / :1025 SMTP)
+                                                  │                                  └─► MongoDB (:27017, db: notification)
+                                                  └──► Payment (:8060) ───► PostgreSQL (:5432, db: payment)
+                                                           └──Kafka (:9092)──► Notification
 
    Eureka Discovery (:8761) · Config Server (:8888) · Keycloak (:9098) · Zipkin (:9411)
 ```
@@ -22,6 +27,8 @@ Client → API Gateway (:8222) → Order Service (:8070) ──Kafka (:9092)─�
 
 ## Tech stack
 - **Runtime:** Java 17, Spring Boot 4.1.2, Spring Cloud (Config, Eureka, Gateway MVC, OpenFeign, LoadBalancer)
+- **Front end:** React, TypeScript, Vite, Tailwind CSS, TanStack Query, React Router, keycloak-js
+- **Front-end tests:** Vitest, Testing Library, MSW
 - **Security:** Keycloak 24.0.1, Spring Security OAuth2 resource server (JWT)
 - **Resilience:** Resilience4j circuit breakers, HTTP timeouts, 503 / Retry-After handling
 - **Messaging:** Apache Kafka 7.5 (Confluent) with Zookeeper
@@ -36,7 +43,7 @@ Client → API Gateway (:8222) → Order Service (:8070) ──Kafka (:9092)─�
 | config-server | 8888 | Serves externalized YAML configuration to the microservices |
 | discovery | 8761 | Eureka service registry and instance health tracking |
 | gateway | 8222 | Entry point: routing, JWT validation and role rules |
-| customer | 8090 | Customer data and addresses |
+| customer | 8090 | Customer data and addresses (MongoDB) |
 | product | 8050 | Product catalog, categories and stock (Flyway migrations) |
 | payment | 8060 | Payment processing; publishes payment events to `payment-topic` |
 | order | 8070 | Creates orders (`POST /api/v1/orders`), calls customer, product and payment, publishes order events to `order-topic` |
@@ -51,14 +58,14 @@ Client → API Gateway (:8222) → Order Service (:8070) ──Kafka (:9092)─�
 | zookeeper | cp-zookeeper:7.5.0 | 22181 (→ 2181) | Kafka coordination |
 | ms_pg_sql | postgres:16-alpine | 5432 | Relational database |
 | ms_pgadmin | pgadmin4 | 5050 (→ 80) | PostgreSQL admin UI |
-| ms_mongo_db | mongo:7.0 | 27017 | Notification store |
+| ms_mongo_db | mongo:7.0 | 27017 | Customer and notification stores |
 | ms_mongo_express | mongo-express | 8081 | MongoDB admin UI |
 | ms_mail_dev | maildev | 1080 (UI), 1025 (SMTP) | Local email testing |
 | zipkin | openzipkin/zipkin | 9411 | Distributed tracing UI |
 
 ## Getting started
 
-**Prerequisites:** JDK 17, Maven, Docker and Docker Compose
+**Prerequisites:** JDK 17, Maven, Docker and Docker Compose, Node.js and npm
 
 ```bash
 git clone https://github.com/suhailali123/ecommerce-microservices-spring-cloud.git
@@ -67,13 +74,36 @@ docker compose up -d
 docker compose ps        # all containers should be Up
 ```
 
-Keycloak takes about 45 seconds to start and import the realm. Then start the Spring services,
-each from its folder under `services/` with `./mvnw spring-boot:run`, in this order:
-config-server → discovery → gateway → customer, product, payment, order → notification.
+PostgreSQL does not create the application databases automatically. Before starting the services,
+create the three PostgreSQL databases used by the configuration:
+
+```bash
+docker exec ms_pg_sql psql -U postgres -c "CREATE DATABASE product;"
+docker exec ms_pg_sql psql -U postgres -c "CREATE DATABASE payment;"
+docker exec ms_pg_sql psql -U postgres -c 'CREATE DATABASE "order";'
+```
+
+There is no PostgreSQL initialization script in the repository. The customer service uses MongoDB
+with database `customer`; it does not use a PostgreSQL `customer` database. The product service
+creates its tables through Flyway after the `product` database exists.
+
+Keycloak takes about 45 seconds to start and import the realm. Start the Spring services, each from
+its folder under `services/` with `./mvnw spring-boot:run`, in this order: config-server, discovery,
+gateway, customer, product, payment, order, then notification. Wait for the config server and
+discovery service before starting their clients.
+
+Start the front end after the services are available:
+
+```powershell
+cd frontend
+Copy-Item .env.example .env
+npm install
+npm run dev
+```
 
 | UI | URL |
 |---|---|
-| React storefront | http://localhost:5173 |
+| React storefront (Vite) | http://localhost:5173 |
 | Eureka dashboard | http://localhost:8761 |
 | Keycloak admin | http://localhost:9098 |
 | MailDev inbox | http://localhost:1080 |
@@ -83,8 +113,8 @@ config-server → discovery → gateway → customer, product, payment, order �
 
 ## Front end
 
-The React + TypeScript storefront calls the API Gateway at `http://localhost:8222`.
-Run it from the repository root:
+The React + TypeScript storefront calls the API Gateway at `http://localhost:8222` and uses
+Keycloak for sign-in.
 
 ```powershell
 cd frontend
@@ -93,38 +123,87 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:5173 and sign in through Keycloak. The realm client is
-`ecommerce-client`; the local `testuser` can browse and place orders, while
-`adminuser` can also create products. Checkout requires an existing customer ID.
-The backend order request field is `reference`; the UI generates a unique reference.
-Customer profiles and order history are looked up by customer ID because the backend
-does not currently associate Keycloak users with customer records.
+Open http://localhost:5173. Features include Keycloak login/logout, searchable product catalog,
+cart quantity editing and removal, checkout, customer lookup by ID, paginated order history by
+customer ID, and an ADMIN-only add-product form. The cart is stored in the browser's session
+storage. Checkout requires an existing customer ID; the UI generates the order `reference`.
+Product creation requires an existing category ID because there is no category-list endpoint.
 
-To apply the local redirect URI and web-origin settings, re-import
-`keycloak/ecommerce-realm.json` (or update the `ecommerce-client` settings in Keycloak)
-for an existing realm. `npm test` runs the frontend unit and request-mocking tests.
+The local Vite configuration is in `frontend/.env.example`:
 
-All credentials in this project are for local development only. Change them for any shared environment.
+| Variable | Purpose |
+|---|---|
+| `VITE_API_BASE_URL` | API Gateway base URL |
+| `VITE_KEYCLOAK_URL` | Keycloak base URL |
+| `VITE_KEYCLOAK_REALM` | Keycloak realm |
+| `VITE_KEYCLOAK_CLIENT_ID` | Keycloak public client |
+
+Main source folders: `src/api` (gateway client and errors), `src/auth` (Keycloak and route guards),
+`src/cart` (session cart), `src/components` (shared UI), `src/pages` (screens),
+`src/test` (test setup and request handlers), and `src/types` (API types).
+
+Run the frontend tests and production build from `frontend/`:
+
+```powershell
+npm test
+npm run build
+```
+
+The Keycloak client redirect URI and web origin are configured for localhost in
+`keycloak/ecommerce-realm.json`. Re-import the realm or update the client settings in Keycloak
+if an existing realm does not have those values.
+
+## Seed data
+
+The scripts in `seed/` add 200 realistic products across five categories and create 10 customers.
+Run them after the Postgres container, Keycloak, the product and customer services, and the API
+Gateway are available; the product service must have run its Flyway migrations first.
+The customer script accepts the Keycloak username and a `SecureString` password; it prints each
+created ID and saves them to the Git-ignored `seed/customer-ids.txt`.
+
+From the repository root in PowerShell:
+
+```powershell
+$password = Read-Host 'Keycloak password' -AsSecureString
+.\seed\run-seed.ps1 -Username 'your-username' -Password $password
+```
+
+The product SQL replaces only the four known V2 starter products on a fresh migrated database,
+skips the completed catalog on later runs, and refuses to overwrite other existing product data.
+If Keycloak imported the realm before Direct Access Grants was enabled for `ecommerce-client`,
+enable that setting in Keycloak or re-import `keycloak/ecommerce-realm.json`.
+
+To reset the product catalog and sequences before reseeding:
+
+```powershell
+docker exec ms_pg_sql psql -U postgres -d product -c "TRUNCATE TABLE product, category CASCADE; ALTER SEQUENCE product_seq RESTART WITH 1; ALTER SEQUENCE category_seq RESTART WITH 1;"
+```
+
+To remove seeded customer documents, connect to MongoDB's `customer` database and run
+`db.customer.deleteMany({})`. See [`seed/README.md`](seed/README.md) for standalone script usage
+and reset details.
 
 ## Security
 
-The `ecommerce` realm is imported on startup from `keycloak/ecommerce-realm.json`. Keycloak runs in
-dev mode with an in-memory database, so changes made in its admin console are lost when the
-container is recreated; edit the realm file instead.
+The `ecommerce` realm is imported on startup from `keycloak/ecommerce-realm.json`. The browser
+client uses OpenID Connect Authorization Code flow with PKCE (`S256`); the realm defines `USER`
+and `ADMIN` roles. Keycloak runs in dev mode with an in-memory database, so changes made in its
+admin console are lost when the container is recreated; edit the realm file instead.
 
-| User | Password | Roles |
-|---|---|---|
-| testuser | Test@12345 | user |
-| adminuser | Admin@12345 | user, admin |
+- **Gateway:** validates JWTs against `http://localhost:9098/realms/ecommerce` and maps realm roles
+  to `ROLE_USER` / `ROLE_ADMIN`. Requests under `/api/v1/**` require `USER` or `ADMIN`, while
+  `POST /api/v1/products/**` specifically requires `ADMIN`.
+- **Downstream services:** customer, product, payment and order independently validate JWTs as
+  OAuth2 resource servers. They require an authenticated token but do not apply the gateway's
+  role rules.
+- **Token relay:** synchronous order-service calls to customer, product and payment forward the
+  caller's bearer token.
+- **CORS:** the gateway allows the configured front-end origin (default
+  `http://localhost:5173`), methods `GET`, `POST`, `PUT`, `DELETE`, `OPTIONS`, and headers
+  `Authorization`, `Content-Type`, and `Accept`. It exposes `Retry-After`.
 
-- **Gateway:** validates the JWT against `http://localhost:9098/realms/ecommerce` and maps realm roles
-  to `ROLE_USER` / `ROLE_ADMIN`. `POST /api/v1/products/**` requires `ADMIN`; everything else under
-  `/api/v1/**` requires `USER` or `ADMIN`.
-- **Customer, product, payment and order services:** each validates the JWT itself as an OAuth2
-  resource server, so calling them directly without a token returns `401`.
-- **Service-to-service calls:** the order service calls customer, product and payment directly on
-  their own ports and forwards the caller's bearer token (a Feign interceptor and a `RestTemplate`
-  interceptor).
+The realm file contains local development users and settings. Do not reuse local credentials in a
+shared environment.
 
 Verified behaviour:
 
@@ -174,35 +253,47 @@ Measured via PostgreSQL `EXPLAIN (ANALYZE, BUFFERS)` for customer order history 
 
 ## Try it
 
-1. Get a token (the password grant is used here for local testing only):
-   ```bash
-   TOKEN=$(curl -s -X POST "http://localhost:9098/realms/ecommerce/protocol/openid-connect/token" \
-     -d "grant_type=password" -d "client_id=ecommerce-client" \
-     -d "username=testuser" -d "password=Test@12345" | jq -r .access_token)
-   ```
-2. List products and pick an ID (for example 152):
-   ```bash
-   curl -H "Authorization: Bearer $TOKEN" http://localhost:8222/api/v1/products
-   ```
-3. Create a customer through `/api/v1/customers`, or reuse an existing customer ID, then place an order:
-   ```bash
-   curl -X POST "http://localhost:8222/api/v1/orders" \
-     -H "Authorization: Bearer $TOKEN" \
-     -H "Content-Type: application/json" \
-     -d '{
-       "reference": "ORD-20261128-001",
-       "amount": 149.99,
-       "paymentMethod": "CREDIT_CARD",
-       "customerId": "YOUR_CUSTOMER_ID",
-       "products": [{ "productId": 152, "quantity": 1 }]
-     }'
-   ```
-4. Verify the result:
-   - the notification service logs show `order-topic` and `payment-topic` consumption
-   - Mongo Express (`notification` database) shows the saved notification records
-   - MailDev shows the Order Confirmation and Payment Confirmation emails
-5. Open Zipkin, select a service and click **Run Query** to inspect traces.
+**Browser flow:** open http://localhost:5173, sign in through Keycloak, search the catalog, add a
+product to the cart, and continue to checkout. Enter an existing customer ID (for example, one in
+`seed/customer-ids.txt`) and place the order. Check MailDev at http://localhost:1080 for the
+confirmation emails, then open Zipkin at http://localhost:9411 and query the available traces.
 
+**API flow (curl):** the browser uses Authorization Code + PKCE. For local command-line testing,
+the Keycloak client also allows the password grant; enter credentials locally rather than putting
+them in the README or command history:
+
+```bash
+read -r -p "Keycloak username: " KEYCLOAK_USERNAME
+read -r -s -p "Keycloak password: " KEYCLOAK_PASSWORD
+printf '\n'
+TOKEN=$(curl -sS -X POST "http://localhost:9098/realms/ecommerce/protocol/openid-connect/token" \
+  --data-urlencode "grant_type=password" \
+  --data-urlencode "client_id=ecommerce-client" \
+  --data-urlencode "username=$KEYCLOAK_USERNAME" \
+  --data-urlencode "password=$KEYCLOAK_PASSWORD" | jq -r .access_token)
+unset KEYCLOAK_PASSWORD
+```
+
+List products and choose an ID, then place an order with a real customer ID:
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8222/api/v1/products
+
+curl -X POST "http://localhost:8222/api/v1/orders" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "reference": "ORD-LOCAL-001",
+    "amount": 25.99,
+    "paymentMethod": "CREDIT_CARD",
+    "customerId": "YOUR_CUSTOMER_ID",
+    "products": [{ "productId": YOUR_PRODUCT_ID, "quantity": 1 }]
+  }'
+```
+
+The backend recalculates the order total using current product prices. The notification service
+consumes the order and payment events, stores notification records in MongoDB, and sends emails
+through MailDev. Zipkin displays the traces that were exported for the request and event processing.
 ## Screenshots
 
 **Eureka: all services registered**
@@ -228,15 +319,21 @@ Measured via PostgreSQL `EXPLAIN (ANALYZE, BUFFERS)` for customer order history 
 - **Zipkin span export:** added `spring-boot-starter-zipkin` and configured sampling and the endpoint (`http://localhost:9411/api/v2/spans`) so spans appear in Zipkin.
 - **Build fix found by CI:** removed two BOM artifacts that were declared as dependencies and failed to resolve in a clean build.
 - **Security:** added Keycloak with a realm import, JWT validation and role rules at the gateway, JWT validation in four services, and token relay for service-to-service calls.
+- **Resilience:** added Resilience4j circuit breakers, timeouts, customer-lookup retries, and clear `503` / `Retry-After` handling for failed downstream calls.
+- **React storefront:** added the Vite/TypeScript client with Keycloak login, catalog search, cart, checkout, customer/order lookup, and ADMIN-only product creation.
+- **Local seed data:** added SQL and PowerShell scripts for 200 products and 10 customers, with customer IDs saved locally.
 
-These changes were made before the first commit, apart from the build fix and the security work.
+The baseline stack, MongoDB, MailDev, and Zipkin work predates the first commit. The CI build fix,
+security and resilience work, front end, and seed scripts were added later.
 
 ## Known limitations
 - Role rules are enforced at the gateway only; the downstream services accept any valid token.
 - The token relay works for synchronous calls made while handling a request. Work triggered by Kafka events carries no user token, and the notification service does not validate tokens (it exposes no business API).
-- Keycloak runs in dev mode, and the test users and passwords are for local use.
+- Keycloak runs in dev mode with an in-memory database; the imported realm and local users are for development, not shared environments.
 - Trace context is not yet propagated across every HTTP client and Kafka producer/consumer.
-- Tests are limited to context-load checks so far.
+- Backend tests are context-load checks; the front end has Vitest unit and request-mocking tests.
+- Customer profiles and order history are looked up by customer ID. Although `GET /api/v1/orders` supports filtering by customer ID, the backend does not associate customer IDs with Keycloak users, so there is no automatic “my orders” lookup.
+- Product creation requires an existing category ID; there is no category-list endpoint for the front end to populate the form.
 - If payment fails after the product purchase succeeded, the stock is not restored (compensation is planned).
 - Purchase and payment calls are never retried because they are not idempotent.
 
