@@ -4,3 +4,4 @@ target/
 .env
 HELP.md
 seed/customer-ids.txt
+.idea/

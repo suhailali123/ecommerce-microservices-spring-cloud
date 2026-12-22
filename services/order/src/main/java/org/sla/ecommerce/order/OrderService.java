@@ -1,12 +1,15 @@
 package org.sla.ecommerce.order;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.sla.ecommerce.exception.BusinessException;
 import org.sla.ecommerce.kafka.OrderConfirmation;
-import org.sla.ecommerce.kafka.OrderProducer;
 import org.sla.ecommerce.orderline.OrderLineRequest;
 import org.sla.ecommerce.orderline.OrderLineService;
+import org.sla.ecommerce.outbox.OutboxEvent;
+import org.sla.ecommerce.outbox.OutboxEventRepository;
 import org.sla.ecommerce.payment.PaymentRequest;
 import org.sla.ecommerce.product.PurchaseRequest;
 import org.sla.ecommerce.resilience.DownstreamServices;
@@ -27,7 +30,8 @@ public class OrderService {
     private final OrderMapper mapper;
     private final DownstreamServices downstream;
     private final OrderLineService orderLineService;
-    private final OrderProducer orderProducer;
+    private final OutboxEventRepository outboxRepository;
+    private final ObjectMapper objectMapper;
 
     @Transactional
     public Integer createOrder(OrderRequest request) {
@@ -58,17 +62,26 @@ public class OrderService {
                 order.getReference(),
                 customer
         );
-        downstream.requestPayment(paymentRequest);
+        downstream.requestPayment(paymentRequest, "order-" + order.getId());
 
-        orderProducer.sendOrderConfirmation(
-                new OrderConfirmation(
-                        request.reference(),
-                        totalAmount,
-                        request.paymentMethod(),
-                        customer,
-                        purchasedProducts
-                )
+        var confirmation = new OrderConfirmation(
+                request.reference(),
+                totalAmount,
+                request.paymentMethod(),
+                customer,
+                purchasedProducts
         );
+        try {
+            outboxRepository.save(OutboxEvent.pending(
+                    "Order",
+                    order.getId().toString(),
+                    "OrderConfirmation",
+                    "order-topic",
+                    objectMapper.writeValueAsString(confirmation)
+            ));
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("Could not serialize order confirmation for the outbox", ex);
+        }
 
         return order.getId();
     }

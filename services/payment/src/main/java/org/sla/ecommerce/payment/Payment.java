@@ -41,6 +41,9 @@ public class Payment {
 
     private Integer orderId;
 
+    @Column(unique = true, nullable = false)
+    private String idempotencyKey;
+
     @CreatedDate
     @Column(updatable = false, nullable = false)
     private LocalDateTime createdDate;
