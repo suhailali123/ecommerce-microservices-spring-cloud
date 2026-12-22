@@ -4,6 +4,9 @@ import lombok.RequiredArgsConstructor;
 import org.sla.ecommerce.notification.NotificationProducer;
 import org.sla.ecommerce.notification.PaymentNotificationRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.Optional;
 
 @Service
 @RequiredArgsConstructor
@@ -13,8 +16,16 @@ public class PaymentService {
     private final PaymentMapper mapper;
     private final NotificationProducer notificationProducer;
 
-    public Integer createPayment(PaymentRequest request) {
-        var payment = this.repository.save(this.mapper.toPayment(request));
+    @Transactional
+    public Integer createPayment(PaymentRequest request, String idempotencyKey) {
+        var existingPayment = repository.findByIdempotencyKey(idempotencyKey);
+        if (existingPayment.isPresent()) {
+            return existingPayment.get().getId();
+        }
+
+        var payment = this.mapper.toPayment(request);
+        payment.setIdempotencyKey(idempotencyKey);
+        payment = this.repository.saveAndFlush(payment);
 
         this.notificationProducer.sendNotification(
                 new PaymentNotificationRequest(
@@ -27,5 +38,9 @@ public class PaymentService {
                 )
         );
         return payment.getId();
+    }
+
+    public Optional<Integer> findPaymentIdByIdempotencyKey(String idempotencyKey) {
+        return repository.findByIdempotencyKey(idempotencyKey).map(Payment::getId);
     }
 }

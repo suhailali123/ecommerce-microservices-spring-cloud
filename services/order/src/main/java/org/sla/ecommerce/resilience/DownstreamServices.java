@@ -45,8 +45,8 @@ public class DownstreamServices {
 
     // Moves money: breaker only, never retried.
     @CircuitBreaker(name = "payment", fallbackMethod = "paymentFallback")
-    public Integer requestPayment(PaymentRequest request) {
-        return paymentClient.requestOrderPayment(request);
+    public Integer requestPayment(PaymentRequest request, String idempotencyKey) {
+        return paymentClient.requestOrderPayment(idempotencyKey, request);
     }
 
     public Optional<CustomerResponse> customerFallback(String customerId, Throwable t) {
@@ -57,7 +57,7 @@ public class DownstreamServices {
         throw translate("product-service", t);
     }
 
-    public Integer paymentFallback(PaymentRequest request, Throwable t) {
+    public Integer paymentFallback(PaymentRequest request, String idempotencyKey, Throwable t) {
         throw translate("payment-service", t);
     }
 
