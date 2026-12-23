@@ -65,10 +65,11 @@ public class KafkaConsumerConfig {
     public CommonErrorHandler kafkaErrorHandler(KafkaOperations<Object, Object> template) {
         DeadLetterPublishingRecoverer recoverer = new DeadLetterPublishingRecoverer(
                 template,
-                (record, ex) -> new TopicPartition(record.topic() + ".DLT", record.partition())
+                (record, ex) -> new TopicPartition(record.topic() + ".DLT", -1)
         );
 
         DefaultErrorHandler errorHandler = new DefaultErrorHandler(recoverer, new FixedBackOff(1000L, 3L));
+        errorHandler.addNotRetryableExceptions(NullPointerException.class, IllegalArgumentException.class);
         errorHandler.setRetryListeners((record, ex, deliveryAttempt) ->
                 log.warn(
                         "Kafka consumer retry attempt={} on topic={} partition={} offset={} due to: {}",
