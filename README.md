@@ -125,10 +125,10 @@ sequenceDiagram
 
 ## Reliability and distributed-systems patterns
 
-1. **Transactional outbox (order-service).** The order and its `outbox_events` row are saved in one `@Transactional` boundary, which removes the PostgreSQL-to-Kafka dual-write problem. A scheduled relay polls `PENDING` rows with `SELECT ... FOR UPDATE SKIP LOCKED` (safe with multiple instances), publishes to `order-topic`, then marks them `PUBLISHED`. Delivery is at-least-once, so consumers must be idempotent.
-2. **Payment idempotency (payment-service).** A unique `idempotency_key` constraint plus an `Idempotency-Key` header (`order-{orderId}`). A repeated request returns the original payment ID, with no double charge and no duplicate event.
+1. **Transactional outbox (order-service).** The order and its `outbox_events` row are saved in one `@Transactional` boundary, which removes the PostgreSQL-to-Kafka dual-write problem. A scheduled relay polls up to 50 due `PENDING` rows with `SELECT ... FOR UPDATE SKIP LOCKED`, starts Kafka sends asynchronously, and waits up to 10 seconds total for the batch. Transient failures retry with exponential backoff (up to 5 minutes) and become `FAILED` after 10 attempts; unreadable payloads fail immediately. A daily job purges `PUBLISHED` rows older than seven days. Delivery is at-least-once, so consumers must be idempotent. `outbox.pending` and `outbox.failed` expose status counts.
+2. **Payment idempotency (payment-service).** A unique `idempotency_key` constraint plus an `Idempotency-Key` header (`order-{orderReference}`). A repeated request with the same amount returns the original payment ID; reusing the key with a different amount returns HTTP 409.
 3. **Poison-pill protection (notification-service).** `ErrorHandlingDeserializer` wrapping `JsonDeserializer`, and a `DefaultErrorHandler` with `DeadLetterPublishingRecoverer` (3 retries, fixed back-off). Malformed messages go to `order-topic.DLT` while the consumer group lag stays at 0.
-4. **Consumer deduplication.** The notification consumer ignores events it has already processed.
+4. **Consumer deduplication.** Notifications are deduplicated by type and order reference. A record is first saved as `RECEIVED`, then changed to `SENT` only after the email succeeds, so Kafka retries can retry failed sends without resending completed notifications. Legacy records without a status are treated as sent.
 5. **Resilience4j.** Circuit breakers and retries on calls to customer, product and payment services, with bearer-token relay so downstream services see the original user's JWT.
 
 ---
@@ -262,6 +262,12 @@ curl -X POST "http://localhost:8222/api/v1/orders" \
 - PostgreSQL: `outbox_events` rows move from `PENDING` to `PUBLISHED`; repeating a payment request returns the same payment ID
 - Kafka: malformed messages on `order-topic` land in `order-topic.DLT`
 
+To replay all failed outbox events manually, run this SQL against the order database:
+
+```sql
+UPDATE outbox_events SET status='PENDING', retry_count=0, next_attempt_at=NULL WHERE status='FAILED';
+```
+
 ---
 
 ## CI
@@ -303,6 +309,9 @@ curl -X POST "http://localhost:8222/api/v1/orders" \
 
 ## Known limitations
 
+- Failed payments do not compensate reserved stock. A saga with compensating actions is the next extension.
+- Payment notifications publish after the payment transaction commits, but the payment-service producer does not use a transactional outbox.
+- Order-service and payment-service use `ddl-auto` rather than Flyway for schema management.
 - Trace context propagation across Kafka producers and consumers has not been verified end to end.
 - The notification service has no HTTP authentication (it is not exposed through the gateway).
 - No "my orders" view in the UI unless a read endpoint is added.
@@ -315,6 +324,8 @@ curl -X POST "http://localhost:8222/api/v1/orders" \
 - [x] React front end for order placement
 - [x] Transactional outbox for reliable event publishing
 - [x] GitHub Actions CI
+- [ ] Saga orchestration with stock compensation when payment fails
+- [ ] Move order-service and payment-service schema management from `ddl-auto` to Flyway
 - [ ] Unit and integration tests (JUnit 5, Mockito, Testcontainers) for outbox and idempotency
 - [ ] End-to-end trace propagation across Kafka
 - [ ] Full-stack Docker Compose profile (services and front end)

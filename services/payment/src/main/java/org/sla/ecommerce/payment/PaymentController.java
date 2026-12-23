@@ -28,7 +28,7 @@ public class PaymentController {
         try {
             return ResponseEntity.ok(service.createPayment(request, key));
         } catch (DataIntegrityViolationException ex) {
-            Integer existingPaymentId = service.findPaymentIdByIdempotencyKey(key)
+            Integer existingPaymentId = service.findPaymentIdByIdempotencyKey(key, request.amount())
                     .orElseThrow(() -> ex);
             return ResponseEntity.ok(existingPaymentId);
         }
