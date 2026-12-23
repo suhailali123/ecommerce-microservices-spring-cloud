@@ -129,15 +129,16 @@ sequenceDiagram
 2. **Payment idempotency (payment-service).** A unique `idempotency_key` constraint plus an `Idempotency-Key` header (`order-{orderId}`). A repeated request returns the original payment ID, with no double charge and no duplicate event.
 3. **Poison-pill protection (notification-service).** `ErrorHandlingDeserializer` wrapping `JsonDeserializer`, and a `DefaultErrorHandler` with `DeadLetterPublishingRecoverer` (3 retries, fixed back-off). Malformed messages go to `order-topic.DLT` while the consumer group lag stays at 0.
 4. **Consumer deduplication.** The notification consumer ignores events it has already processed.
-5. **Resilience4j.** Circuit breakers and retries on calls to customer, product and payment services, with bearer-token relay so downstream services see the original user's JWT.
+5. **Resilience4j.** Circuit breakers and retries on calls to customer, product and payment services. Normal downstream requests relay the user's bearer token; stock-release calls use the `order-service-worker` client-credentials identity.
+6. **Stock compensation (order-service and product-service).** Purchases are recorded against the order reference. If order creation fails after reserving stock, order-service calls the idempotent `/api/v1/products/release` endpoint. If that call fails, a `compensation_task` remains `PENDING` and a `FOR UPDATE SKIP LOCKED` worker retries it every minute with exponential backoff until release succeeds. Release calls require the `stock-release` Keycloak role.
 
 ---
 
 ## Security
 
 - The React app logs in with **Authorization Code + PKCE** (no passwords in the browser).
-- The gateway validates JWTs and enforces roles. Only `POST /api/v1/products` requires `ADMIN`; the other API routes need a valid token.
-- Customer, order, payment and product services also validate JWTs. The order service relays the user's token to downstream services.
+- The gateway validates JWTs and enforces roles. `POST /api/v1/products` requires `ADMIN`; product release requires `ROLE_STOCK_RELEASE`; other API routes need a valid token.
+- Customer, order, payment and product services also validate JWTs. The order service relays the user's token for normal downstream requests and uses a separate client-credentials identity for release calls.
 - The notification service is internal (Kafka consumer only) and has no HTTP auth.
 - CORS for `http://localhost:5173` is configured once, at the gateway.
 - The realm is imported from `keycloak/ecommerce-realm.json`. **Direct access grants** are enabled for local seeding scripts only. Disable them for any shared environment.
@@ -197,6 +198,8 @@ Wait until every service shows in Eureka before testing.
 | pgAdmin | http://localhost:5050 |
 
 **Keycloak:** the realm is imported from `keycloak/ecommerce-realm.json`. If you change the realm file after Keycloak has started, re-import it or apply the change in the admin console (the import runs only on first start). Use the test users defined in the realm (`USER` and `ADMIN`), for local development only.
+
+The order compensation worker needs the secret for the confidential `order-service-worker` client. Set `ORDER_WORKER_CLIENT_SECRET` in the environment of the order-service process before startup (and in Config Server's environment if it resolves configuration placeholders server-side); do not commit the secret. For an existing Keycloak realm, create or configure this client with Service accounts enabled, Standard flow enabled, and Direct access grants disabled, then assign the `stock-release` realm role to its service-account user. The release endpoint accepts this worker role only.
 
 ---
 
@@ -303,6 +306,8 @@ curl -X POST "http://localhost:8222/api/v1/orders" \
 
 ## Known limitations
 
+- Stock is compensated when order creation fails, but the workflow is orchestration-light rather than a full saga: there is no order state machine or payment/refund compensation yet.
+- Compensation retries require a valid `ORDER_WORKER_CLIENT_SECRET` and a reachable Keycloak token endpoint; failed tasks remain pending with backoff until release succeeds.
 - Trace context propagation across Kafka producers and consumers has not been verified end to end.
 - The notification service has no HTTP authentication (it is not exposed through the gateway).
 - No "my orders" view in the UI unless a read endpoint is added.
@@ -315,6 +320,7 @@ curl -X POST "http://localhost:8222/api/v1/orders" \
 - [x] React front end for order placement
 - [x] Transactional outbox for reliable event publishing
 - [x] GitHub Actions CI
+- [ ] Full saga orchestration with an order state machine and payment compensation
 - [ ] Unit and integration tests (JUnit 5, Mockito, Testcontainers) for outbox and idempotency
 - [ ] End-to-end trace propagation across Kafka
 - [ ] Full-stack Docker Compose profile (services and front end)
