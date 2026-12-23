@@ -39,8 +39,14 @@ public class DownstreamServices {
 
     // Changes stock: breaker only, never retried.
     @CircuitBreaker(name = "product", fallbackMethod = "productFallback")
-    public List<PurchaseResponse> purchaseProducts(List<PurchaseRequest> requests) {
-        return productClient.purchaseProducts(requests);
+    public List<PurchaseResponse> purchaseProducts(String reference, List<PurchaseRequest> requests) {
+        return productClient.purchaseProducts(reference, requests);
+    }
+
+    @Retry(name = "productRelease")
+    @CircuitBreaker(name = "productRelease", fallbackMethod = "productReleaseFallback")
+    public void releaseProducts(String reference, List<PurchaseRequest> requests) {
+        productClient.releaseProducts(reference, requests);
     }
 
     // Moves money: breaker only, never retried.
@@ -55,6 +61,10 @@ public class DownstreamServices {
 
     public List<PurchaseResponse> productFallback(List<PurchaseRequest> requests, Throwable t) {
         throw translate("product-service", t);
+    }
+
+    public void productReleaseFallback(String reference, List<PurchaseRequest> requests, Throwable t) {
+        throw translate("product-service stock release", t);
     }
 
     public Integer paymentFallback(PaymentRequest request, String idempotencyKey, Throwable t) {

@@ -7,7 +7,8 @@
   "roles": {
     "realm": [
       { "name": "user", "description": "Can browse products and place orders" },
-      { "name": "admin", "description": "Can also manage products" }
+      { "name": "admin", "description": "Can also manage products" },
+      { "name": "stock-release", "description": "Can release reserved product stock" }
     ]
   },
   "clients": [
@@ -21,6 +22,17 @@
       "directAccessGrantsEnabled": true,
       "redirectUris": ["http://localhost:5173/*"],
       "webOrigins": ["http://localhost:5173"]
+    },
+    {
+      "clientId": "order-service-worker",
+      "name": "Order service stock compensation worker",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true
     }
   ],
   "users": [
@@ -43,6 +55,12 @@
       "email": "adminuser@sla-ecommerce.org",
       "credentials": [{ "type": "password", "value": "Admin@12345", "temporary": false }],
       "realmRoles": ["user", "admin"]
+    },
+    {
+      "username": "service-account-order-service-worker",
+      "enabled": true,
+      "serviceAccountClientId": "order-service-worker",
+      "realmRoles": ["stock-release"]
     }
   ]
 }

@@ -25,6 +25,16 @@ spring:
         spring.json.type.mapping: orderConfirmation:org.sla.ecommerce.kafka.OrderConfirmation
   security:
     oauth2:
+      client:
+        registration:
+          order-service-worker:
+            provider: keycloak
+            authorization-grant-type: client_credentials
+            client-id: order-service-worker
+            client-secret: ${ORDER_WORKER_CLIENT_SECRET}
+        provider:
+          keycloak:
+            token-uri: http://localhost:9098/realms/ecommerce/protocol/openid-connect/token
       resourceserver:
         jwt:
           issuer-uri: http://localhost:9098/realms/ecommerce
@@ -66,11 +76,19 @@ resilience4j:
         base-config: default
       product:
         base-config: default
+      productRelease:
+        base-config: default
       payment:
         base-config: default
   retry:
     instances:
       customer:
+        max-attempts: 3
+        wait-duration: 300ms
+        enable-exponential-backoff: true
+        exponential-backoff-multiplier: 2
+        retry-exception-predicate: org.sla.ecommerce.resilience.TransientFailurePredicate
+      productRelease:
         max-attempts: 3
         wait-duration: 300ms
         enable-exponential-backoff: true
