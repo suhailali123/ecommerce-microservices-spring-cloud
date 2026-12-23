@@ -100,20 +100,12 @@ public class OrderService {
             downstream.releaseProducts(reference, reservedItems);
         } catch (Throwable releaseFailure) {
             originalFailure.addSuppressed(releaseFailure);
-            log.error(
-                    "Stock release failed for reference={} due to {}",
-                    reference,
-                    releaseFailure.getClass().getSimpleName()
-            );
+            log.error("Stock release failed for reference={}", reference);
             try {
                 compensationTaskService.enqueue(reference, reservedItems);
             } catch (Throwable taskFailure) {
                 originalFailure.addSuppressed(taskFailure);
-                log.error(
-                        "Could not enqueue stock compensation for reference={} due to {}",
-                        reference,
-                        taskFailure.getClass().getSimpleName()
-                );
+                log.error("Could not enqueue stock compensation for reference={}", reference);
             }
         }
     }

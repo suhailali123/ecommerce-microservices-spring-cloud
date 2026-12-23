@@ -39,11 +39,7 @@ public class CompensationRetryScheduler {
                 task.setRetryCount(attempts);
                 long delayMinutes = Math.min(1L << Math.min(attempts - 1, 5), 30);
                 task.setNextAttemptAt(LocalDateTime.now().plusMinutes(delayMinutes));
-                log.error(
-                        "Stock compensation retry failed for reference={} due to {}",
-                        task.getReference(),
-                        ex.getClass().getSimpleName()
-                );
+                log.error("Stock compensation retry failed for reference={}", task.getReference());
             }
         }
     }
