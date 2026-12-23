@@ -17,12 +17,17 @@ public class NotificationProducer {
     private final KafkaTemplate<String, PaymentNotificationRequest> kafkaTemplate;
 
     public void sendNotification(PaymentNotificationRequest request) {
-        log.info("Sending notification with body = < {} >", request);
+        log.info("Sending payment notification for orderReference={}", request.orderReference());
         Message<PaymentNotificationRequest> message = MessageBuilder
                 .withPayload(request)
                 .setHeader(TOPIC, "payment-topic")
                 .build();
 
-        kafkaTemplate.send(message);
+        kafkaTemplate.send(message).whenComplete((result, exception) -> {
+            if (exception != null) {
+                log.error("Failed to publish payment notification for orderReference={}",
+                        request.orderReference(), exception);
+            }
+        });
     }
 }
