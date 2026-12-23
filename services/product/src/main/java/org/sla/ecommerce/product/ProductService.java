@@ -60,15 +60,12 @@ public class ProductService {
             var product = storedProducts.get(i);
             var productRequest = sortedRequest.get(i);
 
-            if (product.getAvailableQuantity() < productRequest.quantity()) {
+            if (repository.decrementStock(product.getId(), productRequest.quantity()) == 0) {
                 throw new ProductPurchaseException(
                         "Insufficient stock quantity for product with ID:: " + productRequest.productId()
                 );
             }
 
-            var newAvailableQuantity = product.getAvailableQuantity() - productRequest.quantity();
-            product.setAvailableQuantity(newAvailableQuantity);
-            repository.save(product);
             purchasedProducts.add(mapper.toProductPurchaseResponse(product, productRequest.quantity()));
         }
 
