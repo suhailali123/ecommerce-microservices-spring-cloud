@@ -2,6 +2,7 @@ package org.sla.ecommerce.security;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import org.springframework.core.convert.converter.Converter;
@@ -23,7 +24,9 @@ public class KeycloakRoleConverter implements Converter<Jwt, Collection<GrantedA
         }
         return roleList.stream()
                 .map(Object::toString)
-                .<GrantedAuthority>map(role -> new SimpleGrantedAuthority("ROLE_" + role.toUpperCase()))
+                .<GrantedAuthority>map(role -> new SimpleGrantedAuthority(
+                        "ROLE_" + role.replace('-', '_').toUpperCase(Locale.ROOT)
+                ))
                 .toList();
     }
 }

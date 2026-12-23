@@ -32,7 +32,8 @@ public class ResourceServerSecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/actuator/health", "/actuator/info").permitAll()
-                        .requestMatchers(HttpMethod.POST, "/api/v1/products/release").hasRole("STOCK_RELEASE")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/products/release")
+                        .hasAnyRole("STOCK_RELEASE", "ADMIN")
                         .anyRequest().authenticated()
                 )
                 .oauth2ResourceServer(oauth2 -> oauth2.jwt(jwt -> jwt
