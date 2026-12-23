@@ -20,6 +20,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 @Service
@@ -35,6 +36,11 @@ public class OrderService {
 
     @Transactional
     public Integer createOrder(OrderRequest request) {
+        Optional<Order> existingOrder = repository.findByReference(request.reference());
+        if (existingOrder.isPresent()) {
+            return existingOrder.get().getId();
+        }
+
         var customer = this.downstream.findCustomer(request.customerId())
                 .orElseThrow(() -> new BusinessException("Cannot create order:: No customer exists with the provided ID"));
 
@@ -62,7 +68,7 @@ public class OrderService {
                 order.getReference(),
                 customer
         );
-        downstream.requestPayment(paymentRequest, "order-" + order.getId());
+        downstream.requestPayment(paymentRequest, "order-" + order.getReference());
 
         var confirmation = new OrderConfirmation(
                 request.reference(),
@@ -84,6 +90,10 @@ public class OrderService {
         }
 
         return order.getId();
+    }
+
+    public Optional<Integer> findIdByReference(String reference) {
+        return repository.findByReference(reference).map(Order::getId);
     }
 
     public Page<OrderResponse> findAllOrders(String customerId, Pageable pageable) {
