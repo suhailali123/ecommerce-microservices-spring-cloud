@@ -57,6 +57,7 @@ public class OutboxEvent {
     private LocalDateTime createdAt;
 
     private LocalDateTime publishedAt;
+    private LocalDateTime nextAttemptAt;
 
     public static OutboxEvent pending(
             String aggregateType,

@@ -125,10 +125,10 @@ sequenceDiagram
 
 ## Reliability and distributed-systems patterns
 
-1. **Transactional outbox (order-service).** The order and its `outbox_events` row are saved in one `@Transactional` boundary, which removes the PostgreSQL-to-Kafka dual-write problem. A scheduled relay polls `PENDING` rows with `SELECT ... FOR UPDATE SKIP LOCKED` (safe with multiple instances), publishes to `order-topic`, then marks them `PUBLISHED`. Delivery is at-least-once, so consumers must be idempotent.
+1. **Transactional outbox (order-service).** The order and its `outbox_events` row are saved in one `@Transactional` boundary, which removes the PostgreSQL-to-Kafka dual-write problem. A scheduled relay polls up to 50 due `PENDING` rows with `SELECT ... FOR UPDATE SKIP LOCKED`, starts Kafka sends asynchronously, and waits up to 10 seconds total for the batch. Transient failures retry with exponential backoff (up to 5 minutes) and become `FAILED` after 10 attempts; unreadable payloads fail immediately. A daily job purges `PUBLISHED` rows older than seven days. Delivery is at-least-once, so consumers must be idempotent. `outbox.pending` and `outbox.failed` expose status counts.
 2. **Payment idempotency (payment-service).** A unique `idempotency_key` constraint plus an `Idempotency-Key` header (`order-{orderId}`). A repeated request returns the original payment ID, with no double charge and no duplicate event.
 3. **Poison-pill protection (notification-service).** `ErrorHandlingDeserializer` wrapping `JsonDeserializer`, and a `DefaultErrorHandler` with `DeadLetterPublishingRecoverer` (3 retries, fixed back-off). Malformed messages go to `order-topic.DLT` while the consumer group lag stays at 0.
-4. **Consumer deduplication.** The notification consumer ignores events it has already processed.
+4. **Consumer deduplication.** Notifications are deduplicated by type and order reference. A record is first saved as `RECEIVED`, then changed to `SENT` only after the email succeeds, so Kafka retries can retry failed sends without resending completed notifications. Legacy records without a status are treated as sent.
 5. **Resilience4j.** Circuit breakers and retries on calls to customer, product and payment services, with bearer-token relay so downstream services see the original user's JWT.
 
 ---
@@ -261,6 +261,12 @@ curl -X POST "http://localhost:8222/api/v1/orders" \
 - Mongo Express (http://localhost:8081): saved notification records
 - PostgreSQL: `outbox_events` rows move from `PENDING` to `PUBLISHED`; repeating a payment request returns the same payment ID
 - Kafka: malformed messages on `order-topic` land in `order-topic.DLT`
+
+To replay all failed outbox events manually, run this SQL against the order database:
+
+```sql
+UPDATE outbox_events SET status='PENDING', retry_count=0, next_attempt_at=NULL WHERE status='FAILED';
+```
 
 ---
 
