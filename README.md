@@ -18,6 +18,7 @@ A full-stack, event-driven e-commerce platform built with **Spring Boot 4 and Sp
 - [Seed data](#seed-data)
 - [Front end](#front-end)
 - [Try it](#try-it)
+- [Testing](#testing)
 - [CI](#ci)
 - [Troubleshooting](#troubleshooting)
 - [What I changed and fixed](#what-i-changed-and-fixed)
@@ -81,7 +82,7 @@ sequenceDiagram
     O->>C: Verify customer
     O->>P: Purchase products (stock check)
     O->>O: Save order + outbox event (one transaction)
-    O->>Y: Create payment (Idempotency-Key: order-{id})
+    O->>Y: Create payment (Idempotency-Key: order-{reference})
     Y-->>O: Payment ID
     O-->>R: Order ID
     O-)Q: Outbox relay publishes order event
@@ -126,10 +127,12 @@ sequenceDiagram
 ## Reliability and distributed-systems patterns
 
 1. **Transactional outbox (order-service).** The order and its `outbox_events` row are saved in one `@Transactional` boundary, which removes the PostgreSQL-to-Kafka dual-write problem. A scheduled relay polls `PENDING` rows with `SELECT ... FOR UPDATE SKIP LOCKED` (safe with multiple instances), publishes to `order-topic`, then marks them `PUBLISHED`. Delivery is at-least-once, so consumers must be idempotent.
-2. **Payment idempotency (payment-service).** A unique `idempotency_key` constraint plus an `Idempotency-Key` header (`order-{orderId}`). A repeated request returns the original payment ID, with no double charge and no duplicate event.
+2. **Payment idempotency (payment-service).** A unique `idempotency_key` constraint plus an `Idempotency-Key` header (`order-{orderReference}`). A repeated request returns the original payment ID, with no double charge and no duplicate event; a different amount for the same key returns HTTP 409.
 3. **Poison-pill protection (notification-service).** `ErrorHandlingDeserializer` wrapping `JsonDeserializer`, and a `DefaultErrorHandler` with `DeadLetterPublishingRecoverer` (3 retries, fixed back-off). Malformed messages go to `order-topic.DLT` while the consumer group lag stays at 0.
 4. **Consumer deduplication.** The notification consumer ignores events it has already processed.
 5. **Resilience4j.** Circuit breakers and retries on calls to customer, product and payment services, with bearer-token relay so downstream services see the original user's JWT.
+6. **Stock reservations and compensation (product-service).** Purchases use conditional atomic stock decrements keyed by order reference; matching releases restore stock once, and a database constraint prevents negative quantities.
+7. **Notification retries.** MongoDB notification state moves from `RECEIVED` to `SENT` only after email succeeds; failed sends propagate to Kafka retry/DLT handling.
 
 ---
 
@@ -264,13 +267,33 @@ curl -X POST "http://localhost:8222/api/v1/orders" \
 
 ---
 
+## Testing
+
+Run each Maven module with `mvn -B verify` from that module directory:
+
+```bash
+mvn -B -f services/order/pom.xml verify
+mvn -B -f services/payment/pom.xml verify
+mvn -B -f services/product/pom.xml verify
+mvn -B -f services/notification/pom.xml verify
+mvn -B -f services/config-server/pom.xml verify
+mvn -B -f services/discovery/pom.xml verify
+mvn -B -f services/gateway/pom.xml verify
+mvn -B -f services/customer/pom.xml verify
+```
+
+The `*IT` integration tests run during `verify` through Maven Failsafe and require Docker; they start disposable PostgreSQL, MongoDB, and Kafka containers. Unit tests use JUnit 5, Mockito, and AssertJ and do not require the application stack. The order suite covers reference idempotency, stock compensation and `REQUIRES_NEW`, outbox publish/retry/retention, and concurrent relay/duplicate-order behavior. Payment covers concurrent idempotency, amount conflicts, and notification publication after commit. Product covers Flyway V1–V4, non-negative stock, atomic purchase/release, and role restrictions. Notification covers retry-safe email state, concurrent deduplication, DLT routing, consumer lag, and the sparse unique index.
+
+---
+
 ## CI
 
 `.github/workflows/ci.yml` runs on every push and pull request:
 
 - validates `docker compose config`
-- compiles and packages all Maven modules on JDK 17
+- runs `mvn -B verify` for all Maven modules on JDK 17, including Testcontainers integration tests
 - installs, tests and builds the React + Vite app on Node 20
+- uploads Surefire/Failsafe reports when a backend matrix job fails
 
 ---
 
@@ -304,9 +327,11 @@ curl -X POST "http://localhost:8222/api/v1/orders" \
 ## Known limitations
 
 - Trace context propagation across Kafka producers and consumers has not been verified end to end.
+- The order service does not yet have an order state machine.
+- The payment service does not use a transactional outbox.
+- Order and payment database schemas still rely on Hibernate `ddl-auto` rather than versioned migrations.
 - The notification service has no HTTP authentication (it is not exposed through the gateway).
 - No "my orders" view in the UI unless a read endpoint is added.
-- Automated test coverage for the outbox and idempotency flows is still limited.
 
 ---
 
@@ -315,7 +340,7 @@ curl -X POST "http://localhost:8222/api/v1/orders" \
 - [x] React front end for order placement
 - [x] Transactional outbox for reliable event publishing
 - [x] GitHub Actions CI
-- [ ] Unit and integration tests (JUnit 5, Mockito, Testcontainers) for outbox and idempotency
+- [x] Unit and integration tests (JUnit 5, Mockito, Testcontainers) for reliability features
 - [ ] End-to-end trace propagation across Kafka
 - [ ] Full-stack Docker Compose profile (services and front end)
 

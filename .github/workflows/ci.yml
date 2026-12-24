@@ -44,7 +44,16 @@ jobs:
           cache: maven
       - name: Verify ${{ matrix.module }}
         working-directory: services/${{ matrix.module }}
-        run: mvn -B -q verify
+        run: mvn -B verify
+      - name: Upload Maven test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-${{ matrix.module }}
+          path: |
+            services/${{ matrix.module }}/target/surefire-reports/**
+            services/${{ matrix.module }}/target/failsafe-reports/**
+          if-no-files-found: ignore
 
   frontend:
     runs-on: ubuntu-latest
