@@ -7,7 +7,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.sla.ecommerce.kafka.order.Product;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
-import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.thymeleaf.context.Context;
 import org.thymeleaf.spring6.SpringTemplateEngine;
@@ -29,7 +28,6 @@ public class EmailService {
     private final JavaMailSender mailSender;
     private final SpringTemplateEngine templateEngine;
 
-    @Async
     public void sendPaymentSuccessEmail(
             String destinationEmail,
             String customerName,
@@ -55,18 +53,13 @@ public class EmailService {
         context.setVariables(variables);
         messageHelper.setSubject(PAYMENT_CONFIRMATION.getSubject());
 
-        try {
-            String htmlTemplate = templateEngine.process(templateName, context);
-            messageHelper.setText(htmlTemplate, true);
-            messageHelper.setTo(destinationEmail);
-            mailSender.send(mimeMessage);
-            log.info("INFO - Email successfully sent to {} with template {}", destinationEmail, templateName);
-        } catch (MessagingException e) {
-            log.warn("WARNING - Cannot send Email to {}", destinationEmail, e);
-        }
+        String htmlTemplate = templateEngine.process(templateName, context);
+        messageHelper.setText(htmlTemplate, true);
+        messageHelper.setTo(destinationEmail);
+        mailSender.send(mimeMessage);
+        log.info("INFO - Email successfully sent to {} with template {}", destinationEmail, templateName);
     }
 
-    @Async
     public void sendOrderConfirmationEmail(
             String destinationEmail,
             String customerName,
@@ -94,14 +87,10 @@ public class EmailService {
         context.setVariables(variables);
         messageHelper.setSubject(ORDER_CONFIRMATION.getSubject());
 
-        try {
-            String htmlTemplate = templateEngine.process(templateName, context);
-            messageHelper.setText(htmlTemplate, true);
-            messageHelper.setTo(destinationEmail);
-            mailSender.send(mimeMessage);
-            log.info("INFO - Email successfully sent to {} with template {}", destinationEmail, templateName);
-        } catch (MessagingException e) {
-            log.warn("WARNING - Cannot send Email to {}", destinationEmail, e);
-        }
+        String htmlTemplate = templateEngine.process(templateName, context);
+        messageHelper.setText(htmlTemplate, true);
+        messageHelper.setTo(destinationEmail);
+        mailSender.send(mimeMessage);
+        log.info("INFO - Email successfully sent to {} with template {}", destinationEmail, templateName);
     }
 }

@@ -69,6 +69,7 @@ public class KafkaConsumerConfig {
         );
 
         DefaultErrorHandler errorHandler = new DefaultErrorHandler(recoverer, new FixedBackOff(1000L, 3L));
+        errorHandler.addNotRetryableExceptions(NullPointerException.class, IllegalArgumentException.class);
         errorHandler.setRetryListeners((record, ex, deliveryAttempt) ->
                 log.warn(
                         "Kafka consumer retry attempt={} on topic={} partition={} offset={} due to: {}",

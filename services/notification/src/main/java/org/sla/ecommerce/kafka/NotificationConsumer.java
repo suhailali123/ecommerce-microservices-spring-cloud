@@ -8,15 +8,17 @@ import org.sla.ecommerce.kafka.order.OrderConfirmation;
 import org.sla.ecommerce.kafka.payment.PaymentConfirmation;
 import org.sla.ecommerce.notification.Notification;
 import org.sla.ecommerce.notification.NotificationRepository;
-import org.sla.ecommerce.notification.ProcessedEvent;
-import org.sla.ecommerce.notification.ProcessedEventRepository;
-import org.springframework.dao.DuplicateKeyException;
+import org.sla.ecommerce.notification.NotificationStatus;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
 
-import static java.lang.String.format;
 import static org.sla.ecommerce.notification.NotificationType.ORDER_CONFIRMATION;
 import static org.sla.ecommerce.notification.NotificationType.PAYMENT_CONFIRMATION;
 
@@ -26,103 +28,124 @@ import static org.sla.ecommerce.notification.NotificationType.PAYMENT_CONFIRMATI
 public class NotificationConsumer {
 
     private final NotificationRepository repository;
-    private final ProcessedEventRepository processedEventRepository;
+    private final MongoTemplate mongoTemplate;
     private final EmailService emailService;
 
     @KafkaListener(topics = "payment-topic", groupId = "paymentGroup")
-    public void consumePaymentSuccessNotifications(PaymentConfirmation paymentConfirmation) throws MessagingException {
-        String orderRef = paymentConfirmation.orderReference();
-        String dedupKey = PAYMENT_CONFIRMATION.name() + ":" + orderRef;
-        log.info(format("Consuming the message from payment-topic Topic:: %s", paymentConfirmation));
-
-        if (!markProcessed(eventId("payment", orderRef, paymentConfirmation.hashCode()))) {
-            return;
-        }
-
-        if (orderRef != null && repository.existsByDedupKey(dedupKey)) {
-            log.warn("Duplicate payment-topic message skipped for orderReference={}", orderRef);
-            return;
-        }
-
-        try {
-            repository.save(
-                    Notification.builder()
-                            .dedupKey(orderRef != null ? dedupKey : null)
-                            .type(PAYMENT_CONFIRMATION)
-                            .notificationDate(LocalDateTime.now())
-                            .paymentConfirmation(paymentConfirmation)
-                            .build()
-            );
-        } catch (DuplicateKeyException ex) {
-            log.warn("Concurrent duplicate payment-topic message caught for orderReference={}", orderRef);
-            return;
-        }
-
-        var customerName = paymentConfirmation.customerFirstname() + " " + paymentConfirmation.customerLastname();
-        emailService.sendPaymentSuccessEmail(
-                paymentConfirmation.customerEmail(),
-                customerName,
-                paymentConfirmation.amount(),
-                orderRef
+    public void consumePaymentSuccessNotifications(PaymentConfirmation paymentConfirmation)
+            throws MessagingException {
+        String orderReference = paymentConfirmation.orderReference();
+        String dedupKey = PAYMENT_CONFIRMATION.name() + ":" + orderReference;
+        processNotification(
+                orderReference,
+                dedupKey,
+                Notification.builder()
+                        .dedupKey(orderReference != null ? dedupKey : null)
+                        .type(PAYMENT_CONFIRMATION)
+                        .status(NotificationStatus.RECEIVED)
+                        .notificationDate(LocalDateTime.now())
+                        .paymentConfirmation(paymentConfirmation)
+                        .build(),
+                () -> {
+                    String customerName = paymentConfirmation.customerFirstname() + " "
+                            + paymentConfirmation.customerLastname();
+                    emailService.sendPaymentSuccessEmail(
+                            paymentConfirmation.customerEmail(),
+                            customerName,
+                            paymentConfirmation.amount(),
+                            orderReference
+                    );
+                }
         );
     }
 
     @KafkaListener(topics = "order-topic", groupId = "orderGroup")
-    public void consumeOrderConfirmationNotifications(OrderConfirmation orderConfirmation) throws MessagingException {
-        String orderRef = orderConfirmation.orderReference();
-        String dedupKey = ORDER_CONFIRMATION.name() + ":" + orderRef;
-        log.info(format("Consuming the message from order-topic Topic:: %s", orderConfirmation));
-
-        if (!markProcessed(eventId("order", orderRef, orderConfirmation.hashCode()))) {
-            return;
-        }
-
-        if (orderRef != null && repository.existsByDedupKey(dedupKey)) {
-            log.warn("Duplicate order-topic message skipped for orderReference={}", orderRef);
-            return;
-        }
-
-        try {
-            var saved = repository.save(
-                    Notification.builder()
-                            .dedupKey(orderRef != null ? dedupKey : null)
-                            .type(ORDER_CONFIRMATION)
-                            .notificationDate(LocalDateTime.now())
-                            .orderConfirmation(orderConfirmation)
-                            .build()
-            );
-            log.info("Saved notification in MongoDB with id={}", saved.getId());
-        } catch (DuplicateKeyException ex) {
-            log.warn("Concurrent duplicate order-topic message caught for orderReference={}", orderRef);
-            return;
-        }
-
-        var customerName = orderConfirmation.customer().firstname() + " " + orderConfirmation.customer().lastname();
-        emailService.sendOrderConfirmationEmail(
-                orderConfirmation.customer().email(),
-                customerName,
-                orderConfirmation.totalAmount(),
-                orderRef,
-                orderConfirmation.products()
+    public void consumeOrderConfirmationNotifications(OrderConfirmation orderConfirmation)
+            throws MessagingException {
+        String orderReference = orderConfirmation.orderReference();
+        String dedupKey = ORDER_CONFIRMATION.name() + ":" + orderReference;
+        processNotification(
+                orderReference,
+                dedupKey,
+                Notification.builder()
+                        .dedupKey(orderReference != null ? dedupKey : null)
+                        .type(ORDER_CONFIRMATION)
+                        .status(NotificationStatus.RECEIVED)
+                        .notificationDate(LocalDateTime.now())
+                        .orderConfirmation(orderConfirmation)
+                        .build(),
+                () -> {
+                    String customerName = orderConfirmation.customer().firstname() + " "
+                            + orderConfirmation.customer().lastname();
+                    emailService.sendOrderConfirmationEmail(
+                            orderConfirmation.customer().email(),
+                            customerName,
+                            orderConfirmation.totalAmount(),
+                            orderReference,
+                            orderConfirmation.products()
+                    );
+                }
         );
     }
 
-    private boolean markProcessed(String eventId) {
-        if (processedEventRepository.existsByEventId(eventId)) {
-            log.warn("Duplicate Kafka event skipped: eventId={}", eventId);
-            return false;
+    private void processNotification(
+            String orderReference,
+            String dedupKey,
+            Notification candidate,
+            EmailAction emailAction
+    ) throws MessagingException {
+        if (dedupKey != null) {
+            var existing = repository.findByDedupKey(dedupKey);
+            if (existing.isPresent()) {
+                NotificationStatus status = existing.get().getStatus();
+                if (status == NotificationStatus.SENT || status == NotificationStatus.PROCESSING) {
+                    log.info("Notification already handled for orderReference={}", orderReference);
+                    return;
+                }
+            } else {
+                try {
+                    repository.save(candidate);
+                } catch (org.springframework.dao.DuplicateKeyException ex) {
+                    log.debug("Concurrent notification insert for orderReference={}", orderReference);
+                }
+            }
+        } else {
+            candidate = repository.save(candidate);
+        }
+
+        Query claimQuery = dedupKey == null
+                ? Query.query(Criteria.where("_id").is(candidate.getId())
+                        .and("status").is(NotificationStatus.RECEIVED))
+                : Query.query(Criteria.where("dedupKey").is(dedupKey)
+                        .and("status").is(NotificationStatus.RECEIVED));
+        Notification claimed = mongoTemplate.findAndModify(
+                claimQuery,
+                Update.update("status", NotificationStatus.PROCESSING),
+                FindAndModifyOptions.options().returnNew(true),
+                Notification.class
+        );
+        if (claimed == null) {
+            log.info("Notification claim already held for orderReference={}", orderReference);
+            return;
         }
 
         try {
-            processedEventRepository.save(new ProcessedEvent(null, eventId, LocalDateTime.now()));
-            return true;
-        } catch (DuplicateKeyException ex) {
-            log.warn("Concurrent duplicate Kafka event skipped: eventId={}", eventId);
-            return false;
+            emailAction.send();
+            claimed.setStatus(NotificationStatus.SENT);
+            repository.save(claimed);
+        } catch (MessagingException | RuntimeException failure) {
+            claimed.setStatus(NotificationStatus.RECEIVED);
+            try {
+                repository.save(claimed);
+            } catch (RuntimeException persistenceFailure) {
+                failure.addSuppressed(persistenceFailure);
+            }
+            throw failure;
         }
     }
 
-    private String eventId(String type, String orderReference, int payloadHash) {
-        return type + ":" + (orderReference == null ? Integer.toHexString(payloadHash) : orderReference);
+    @FunctionalInterface
+    private interface EmailAction {
+        void send() throws MessagingException;
     }
 }
