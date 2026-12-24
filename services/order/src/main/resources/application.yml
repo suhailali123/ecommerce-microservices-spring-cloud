@@ -3,3 +3,15 @@ spring:
     name: order-service
   config:
     import: optional:configserver:http://localhost:8888
+  security:
+    oauth2:
+      client:
+        registration:
+          order-service-worker:
+            provider: keycloak
+            authorization-grant-type: client_credentials
+            client-id: order-service-worker
+            client-secret: ${ORDER_WORKER_CLIENT_SECRET}
+        provider:
+          keycloak:
+            token-uri: http://localhost:9098/realms/ecommerce/protocol/openid-connect/token

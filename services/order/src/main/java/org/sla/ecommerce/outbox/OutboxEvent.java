@@ -53,6 +53,8 @@ public class OutboxEvent {
     @Column(nullable = false)
     private int retryCount;
 
+    private LocalDateTime nextAttemptAt;
+
     @Column(nullable = false, updatable = false)
     private LocalDateTime createdAt;
 
