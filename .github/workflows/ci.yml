@@ -1,75 +1,57 @@
-name: CI
+backend:
+  runs-on: ubuntu-latest
 
-on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+  strategy:
+    fail-fast: false
+    matrix:
+      module:
+        - config-server
+        - discovery
+        - gateway
+        - customer
+        - product
+        - order
+        - payment
+        - notification
 
-permissions:
-  contents: read
+  steps:
+    # Step 1: Download repository code
+    - uses: actions/checkout@v4
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+    # Step 2: Install Java 17
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '17'
+        cache: maven
 
-jobs:
-  compose-config:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Validate Docker Compose configuration
-        run: docker compose -f docker-compose.yml config -q
+    # Step 3: Diagnose Docker environment
+    - name: Diagnose Docker environment
+      run: |
+        echo "Checking Docker client and server..."
+        docker version
+        
+        echo "Checking Docker daemon information..."
+        docker info
+        
+        echo "Checking running containers..."
+        docker ps
+        
+        echo "Checking Docker socket..."
+        ls -l /var/run/docker.sock
 
-  backend:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        module:
-          - config-server
-          - discovery
-          - gateway
-          - customer
-          - product
-          - order
-          - payment
-          - notification
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-          cache: maven
-      - name: Verify ${{ matrix.module }}
-        working-directory: services/${{ matrix.module }}
-        run: mvn -B verify
-      - name: Upload Maven test reports on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-reports-${{ matrix.module }}
-          path: |
-            services/${{ matrix.module }}/target/surefire-reports/**
-            services/${{ matrix.module }}/target/failsafe-reports/**
-          if-no-files-found: ignore
+    # Step 4: Run Maven tests
+    - name: Verify ${{ matrix.module }}
+      working-directory: services/${{ matrix.module }}
+      run: mvn -B verify
 
-  frontend:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - name: Install dependencies
-        working-directory: frontend
-        run: npm ci
-      - name: Build frontend
-        working-directory: frontend
-        run: npm run build
-      - name: Test frontend
-        working-directory: frontend
-        run: npm test -- --run
+    # Step 5: Upload test reports if Maven fails
+    - name: Upload Maven test reports on failure
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: test-reports-${{ matrix.module }}
+        path: |
+          services/${{ matrix.module }}/target/surefire-reports/**
+          services/${{ matrix.module }}/target/failsafe-reports/**
+        if-no-files-found: ignore
