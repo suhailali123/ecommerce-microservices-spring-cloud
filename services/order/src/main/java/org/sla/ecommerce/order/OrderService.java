@@ -4,6 +4,8 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.sla.ecommerce.compensation.CompensationTaskService;
 import org.sla.ecommerce.exception.BusinessException;
 import org.sla.ecommerce.kafka.OrderConfirmation;
 import org.sla.ecommerce.orderline.OrderLineRequest;
@@ -20,10 +22,12 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class OrderService {
 
     private final OrderRepository repository;
@@ -32,58 +36,87 @@ public class OrderService {
     private final OrderLineService orderLineService;
     private final OutboxEventRepository outboxRepository;
     private final ObjectMapper objectMapper;
+    private final CompensationTaskService compensationTaskService;
 
     @Transactional
     public Integer createOrder(OrderRequest request) {
-        var customer = this.downstream.findCustomer(request.customerId())
+        Optional<Order> existingOrder = repository.findByReference(request.reference());
+        if (existingOrder.isPresent()) {
+            return existingOrder.get().getId();
+        }
+
+        if (request.reference() == null || request.reference().isBlank()) {
+            throw new IllegalArgumentException("Order reference is mandatory for stock reservation");
+        }
+
+        var customer = downstream.findCustomer(request.customerId())
                 .orElseThrow(() -> new BusinessException("Cannot create order:: No customer exists with the provided ID"));
-
-        var purchasedProducts = downstream.purchaseProducts(request.products());
-
-        BigDecimal totalAmount = calculateOrderAmount(purchasedProducts, request.amount());
-
-        var order = this.repository.save(mapper.toOrder(request, totalAmount));
-
-        for (PurchaseRequest purchaseRequest : request.products()) {
-            orderLineService.saveOrderLine(
-                    new OrderLineRequest(
-                            null,
-                            order.getId(),
-                            purchaseRequest.productId(),
-                            purchaseRequest.quantity()
-                    )
-            );
-        }
-
-        var paymentRequest = new PaymentRequest(
-                totalAmount,
-                request.paymentMethod(),
-                order.getId(),
-                order.getReference(),
-                customer
-        );
-        downstream.requestPayment(paymentRequest, "order-" + order.getId());
-
-        var confirmation = new OrderConfirmation(
-                request.reference(),
-                totalAmount,
-                request.paymentMethod(),
-                customer,
-                purchasedProducts
-        );
+        List<PurchaseRequest> reservedItems = request.products();
         try {
-            outboxRepository.save(OutboxEvent.pending(
-                    "Order",
-                    order.getId().toString(),
-                    "OrderConfirmation",
-                    "order-topic",
-                    objectMapper.writeValueAsString(confirmation)
-            ));
-        } catch (JsonProcessingException ex) {
-            throw new IllegalStateException("Could not serialize order confirmation for the outbox", ex);
-        }
+            var purchasedProducts = downstream.purchaseProducts(request.reference(), request.products());
+            reservedItems = purchasedProducts.stream()
+                    .map(product -> new PurchaseRequest(product.productId(), product.quantity()))
+                    .toList();
 
-        return order.getId();
+            BigDecimal totalAmount = calculateOrderAmount(purchasedProducts, request.amount());
+            var order = repository.save(mapper.toOrder(request, totalAmount));
+
+            for (PurchaseRequest purchaseRequest : request.products()) {
+                orderLineService.saveOrderLine(
+                        new OrderLineRequest(
+                                null,
+                                order.getId(),
+                                purchaseRequest.productId(),
+                                purchaseRequest.quantity()
+                        )
+                );
+            }
+
+            var paymentRequest = new PaymentRequest(
+                    totalAmount,
+                    request.paymentMethod(),
+                    order.getId(),
+                    order.getReference(),
+                    customer
+            );
+            downstream.requestPayment(paymentRequest, "order-" + order.getReference());
+
+            var confirmation = new OrderConfirmation(
+                    request.reference(),
+                    totalAmount,
+                    request.paymentMethod(),
+                    customer,
+                    purchasedProducts
+            );
+            try {
+                outboxRepository.save(OutboxEvent.pending(
+                        "Order",
+                        order.getId().toString(),
+                        "OrderConfirmation",
+                        "order-topic",
+                        objectMapper.writeValueAsString(confirmation)
+                ));
+            } catch (JsonProcessingException ex) {
+                throw new IllegalStateException("Could not serialize order confirmation for the outbox", ex);
+            }
+            return order.getId();
+        } catch (Throwable failure) {
+            try {
+                Optional<Order> concurrentlyCreatedOrder = repository.findByReference(request.reference());
+                if (concurrentlyCreatedOrder.isPresent()) {
+                    return concurrentlyCreatedOrder.get().getId();
+                }
+            } catch (Throwable lookupFailure) {
+                failure.addSuppressed(lookupFailure);
+            }
+
+            compensateOrQueue(request.reference(), reservedItems, failure);
+            return rethrow(failure);
+        }
+    }
+
+    public Optional<Integer> findIdByReference(String reference) {
+        return repository.findByReference(reference).map(Order::getId);
     }
 
     public Page<OrderResponse> findAllOrders(String customerId, Pageable pageable) {
@@ -121,5 +154,29 @@ public class OrderService {
                 .orElseThrow(() -> new EntityNotFoundException(
                         String.format("No order found with reference: %s", reference)
                 ));
+    }
+
+    private void compensateOrQueue(
+            String reference,
+            List<PurchaseRequest> reservedItems,
+            Throwable originalFailure
+    ) {
+        try {
+            downstream.releaseProducts(reference, reservedItems);
+        } catch (Throwable releaseFailure) {
+            originalFailure.addSuppressed(releaseFailure);
+            log.error("Stock release failed for reference={}", reference);
+            try {
+                compensationTaskService.enqueue(reference, reservedItems);
+            } catch (Throwable taskFailure) {
+                originalFailure.addSuppressed(taskFailure);
+                log.error("Could not enqueue stock compensation for reference={}", reference);
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T extends Throwable> Integer rethrow(Throwable failure) throws T {
+        throw (T) failure;
     }
 }

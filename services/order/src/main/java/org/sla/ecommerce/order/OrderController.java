@@ -2,6 +2,7 @@ package org.sla.ecommerce.order;
 
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
@@ -28,7 +29,13 @@ public class OrderController {
     public ResponseEntity<Integer> createOrder(
             @RequestBody @Valid OrderRequest request
     ) {
-        return ResponseEntity.ok(this.service.createOrder(request));
+        try {
+            return ResponseEntity.ok(service.createOrder(request));
+        } catch (DataIntegrityViolationException ex) {
+            Integer existingOrderId = service.findIdByReference(request.reference())
+                    .orElseThrow(() -> ex);
+            return ResponseEntity.ok(existingOrderId);
+        }
     }
 
     @GetMapping

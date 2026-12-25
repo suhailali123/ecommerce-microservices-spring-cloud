@@ -7,6 +7,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -28,9 +29,18 @@ public class ProductController {
 
     @PostMapping("/purchase")
     public ResponseEntity<List<ProductPurchaseResponse>> purchaseProducts(
-            @RequestBody @Valid List<ProductPurchaseRequest> request
+            @RequestBody @Valid List<ProductPurchaseRequest> request,
+            @RequestParam(required = false) String reference
     ) {
-        return ResponseEntity.ok(service.purchaseProducts(request));
+        return ResponseEntity.ok(service.purchaseProducts(request, reference));
+    }
+
+    @PostMapping("/release")
+    public ResponseEntity<Void> releaseProducts(
+            @RequestBody @Valid ProductReleaseRequest request
+    ) {
+        service.releaseProducts(request);
+        return ResponseEntity.ok().build();
     }
 
     @GetMapping("/{product-id}")

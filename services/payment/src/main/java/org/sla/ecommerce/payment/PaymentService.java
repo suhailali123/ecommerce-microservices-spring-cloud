@@ -5,6 +5,8 @@ import org.sla.ecommerce.notification.NotificationProducer;
 import org.sla.ecommerce.notification.PaymentNotificationRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.Optional;
 
@@ -20,6 +22,9 @@ public class PaymentService {
     public Integer createPayment(PaymentRequest request, String idempotencyKey) {
         var existingPayment = repository.findByIdempotencyKey(idempotencyKey);
         if (existingPayment.isPresent()) {
+            if (existingPayment.get().getAmount().compareTo(request.amount()) != 0) {
+                throw new IdempotencyKeyReusedException(idempotencyKey);
+            }
             return existingPayment.get().getId();
         }
 
@@ -27,16 +32,20 @@ public class PaymentService {
         payment.setIdempotencyKey(idempotencyKey);
         payment = this.repository.saveAndFlush(payment);
 
-        this.notificationProducer.sendNotification(
-                new PaymentNotificationRequest(
-                        request.orderReference(),
-                        request.amount(),
-                        request.paymentMethod(),
-                        request.customer().firstname(),
-                        request.customer().lastname(),
-                        request.customer().email()
-                )
+        PaymentNotificationRequest notification = new PaymentNotificationRequest(
+                request.orderReference(),
+                request.amount(),
+                request.paymentMethod(),
+                request.customer().firstname(),
+                request.customer().lastname(),
+                request.customer().email()
         );
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                notificationProducer.sendNotification(notification);
+            }
+        });
         return payment.getId();
     }
 

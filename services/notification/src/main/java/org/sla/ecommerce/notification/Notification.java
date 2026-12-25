@@ -28,6 +28,7 @@ public class Notification {
     private String dedupKey;
 
     private NotificationType type;
+    private NotificationStatus status;
     private LocalDateTime notificationDate;
     private OrderConfirmation orderConfirmation;
     private PaymentConfirmation paymentConfirmation;
