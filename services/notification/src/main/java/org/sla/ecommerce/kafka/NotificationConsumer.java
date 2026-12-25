@@ -31,7 +31,10 @@ public class NotificationConsumer {
     private final MongoTemplate mongoTemplate;
     private final EmailService emailService;
 
-    @KafkaListener(topics = "payment-topic", groupId = "paymentGroup")
+    @KafkaListener(
+            topicPattern = "${notification.kafka.payment-topic-pattern:payment-topic}",
+            groupId = "paymentGroup"
+    )
     public void consumePaymentSuccessNotifications(PaymentConfirmation paymentConfirmation)
             throws MessagingException {
         String orderReference = paymentConfirmation.orderReference();
@@ -59,7 +62,10 @@ public class NotificationConsumer {
         );
     }
 
-    @KafkaListener(topics = "order-topic", groupId = "orderGroup")
+    @KafkaListener(
+            topicPattern = "${notification.kafka.order-topic-pattern:order-topic}",
+            groupId = "orderGroup"
+    )
     public void consumeOrderConfirmationNotifications(OrderConfirmation orderConfirmation)
             throws MessagingException {
         String orderReference = orderConfirmation.orderReference();

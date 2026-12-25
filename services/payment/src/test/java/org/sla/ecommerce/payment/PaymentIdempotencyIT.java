@@ -21,11 +21,15 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.kafka.core.DefaultKafkaProducerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.core.ProducerFactory;
 import org.springframework.kafka.support.serializer.JsonSerializer;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.web.servlet.MockMvc;
 import org.testcontainers.containers.KafkaContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -55,21 +59,32 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
         "spring.config.import=optional:",
         "eureka.client.enabled=false",
         "management.tracing.enabled=false",
-        "spring.jpa.hibernate.ddl-auto=create-drop"
+        "spring.jpa.hibernate.ddl-auto=create-drop",
+        "payment.notification.topic-template=payment-topic-{orderReference}"
 })
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class PaymentIdempotencyIT {
 
     @TestConfiguration
     static class KafkaTestConfiguration {
         @Bean
-        KafkaTemplate<String, PaymentNotificationRequest> testKafkaTemplate(
+        @Primary
+        DefaultKafkaProducerFactory<String, PaymentNotificationRequest> testKafkaProducerFactory(
                 @Value("${spring.kafka.bootstrap-servers}") String bootstrapServers
         ) {
-            return new KafkaTemplate<>(new DefaultKafkaProducerFactory<>(
+            return new DefaultKafkaProducerFactory<>(
                     Map.of(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers),
                     new StringSerializer(),
                     new JsonSerializer<>()
-            ));
+            );
+        }
+
+        @Bean
+        KafkaTemplate<String, PaymentNotificationRequest> testKafkaTemplate(
+                @Qualifier("testKafkaProducerFactory")
+                ProducerFactory<String, PaymentNotificationRequest> producerFactory
+        ) {
+            return new KafkaTemplate<>(producerFactory);
         }
     }
 
@@ -80,7 +95,8 @@ class PaymentIdempotencyIT {
 
     @Container
     static final KafkaContainer kafka =
-            new KafkaContainer(DockerImageName.parse("confluentinc/cp-kafka:7.5.0"));
+            new KafkaContainer(DockerImageName.parse("confluentinc/cp-kafka:7.5.0"))
+                    .withStartupTimeout(Duration.ofSeconds(120));
 
     @DynamicPropertySource
     static void kafkaProperties(DynamicPropertyRegistry registry) {
@@ -97,15 +113,19 @@ class PaymentIdempotencyIT {
     private PaymentService paymentService;
     @Autowired
     private org.springframework.transaction.PlatformTransactionManager transactionManager;
+    private String topic;
+    private String orderReference;
 
     @BeforeEach
     void cleanPayments() throws Exception {
         paymentRepository.deleteAll();
+        orderReference = "ORD-" + UUID.randomUUID().toString().replace("-", "");
+        topic = "payment-topic-" + orderReference;
         try (AdminClient admin = AdminClient.create(Map.of(
                 ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, kafka.getBootstrapServers()
         ))) {
             try {
-                admin.createTopics(List.of(new NewTopic("payment-topic", 1, (short) 1)))
+                admin.createTopics(List.of(new NewTopic(topic, 1, (short) 1)))
                         .all().get();
             } catch (java.util.concurrent.ExecutionException ex) {
                 if (!(ex.getCause() instanceof org.apache.kafka.common.errors.TopicExistsException)) {
@@ -118,7 +138,7 @@ class PaymentIdempotencyIT {
     @Test
     void sameIdempotencyKeyReturnsSamePaymentAndEmitsOneNotification() throws Exception {
         try (KafkaConsumer<String, byte[]> consumer = consumer()) {
-            consumer.subscribe(List.of("payment-topic"));
+            consumer.subscribe(List.of(topic));
             awaitAssignment(consumer);
 
             int firstId = sendPayment(request(100, 1), "payment-key-1", 200);
@@ -126,7 +146,7 @@ class PaymentIdempotencyIT {
 
             assertThat(secondId).isEqualTo(firstId);
             assertThat(paymentRepository.count()).isEqualTo(1);
-            assertThat(consumeUntil(consumer, 1)).hasSize(1);
+            assertThat(consumeUntil(consumer, topic, orderReference, 1)).hasSize(1);
         }
     }
 
@@ -158,7 +178,7 @@ class PaymentIdempotencyIT {
     @Test
     void notificationIsNotPublishedWhenPaymentTransactionRollsBack() throws Exception {
         try (KafkaConsumer<String, byte[]> consumer = consumer()) {
-            consumer.subscribe(List.of("payment-topic"));
+            consumer.subscribe(List.of(topic));
             awaitAssignment(consumer);
 
             new org.springframework.transaction.support.TransactionTemplate(transactionManager)
@@ -168,9 +188,9 @@ class PaymentIdempotencyIT {
                     });
 
             assertThat(paymentRepository.findByIdempotencyKey("rollback-key")).isEmpty();
-            await().during(Duration.ofSeconds(2)).atMost(Duration.ofSeconds(4)).untilAsserted(() -> {
-                        assertThat(consumer.poll(Duration.ofMillis(200)).count()).isZero();
-            });
+            await().during(Duration.ofSeconds(2)).atMost(Duration.ofSeconds(30)).untilAsserted(() ->
+                    assertThat(recordsForKey(consumer, topic, orderReference)).isEmpty()
+            );
         }
     }
 
@@ -198,13 +218,13 @@ class PaymentIdempotencyIT {
         }
     }
 
-    private static PaymentRequest paymentRequest(int amount, int orderId) {
+    private PaymentRequest paymentRequest(int amount, int orderId) {
         return new PaymentRequest(
                 null,
                 java.math.BigDecimal.valueOf(amount),
                 PaymentMethod.CREDIT_CARD,
                 orderId,
-                "ORD-" + orderId,
+                orderReference,
                 new Customer("customer-1", "Test", "User", "test@example.com")
         );
     }
@@ -215,13 +235,13 @@ class PaymentIdempotencyIT {
         properties.put(ConsumerConfig.GROUP_ID_CONFIG, "payment-it-" + UUID.randomUUID());
         properties.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
         properties.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
-        properties.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "latest");
+        properties.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
         properties.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
         return new KafkaConsumer<>(properties);
     }
 
     private static void awaitAssignment(KafkaConsumer<String, byte[]> consumer) {
-        await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
             consumer.poll(Duration.ofMillis(250));
             assertThat(consumer.assignment()).isNotEmpty();
         });
@@ -229,13 +249,35 @@ class PaymentIdempotencyIT {
 
     private static List<ConsumerRecord<String, byte[]>> consumeUntil(
             KafkaConsumer<String, byte[]> consumer,
+            String topic,
+            String expectedKey,
             int expectedCount
     ) {
         List<ConsumerRecord<String, byte[]>> records = new ArrayList<>();
-        await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
-            consumer.poll(Duration.ofMillis(250)).records("payment-topic").forEach(records::add);
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
+            for (ConsumerRecord<String, byte[]> record :
+                    consumer.poll(Duration.ofMillis(250)).records(topic)) {
+                if (expectedKey.equals(record.key())) {
+                    records.add(record);
+                }
+            }
             assertThat(records).hasSize(expectedCount);
         });
+        return records;
+    }
+
+    private static List<ConsumerRecord<String, byte[]>> recordsForKey(
+            KafkaConsumer<String, byte[]> consumer,
+            String topic,
+            String expectedKey
+    ) {
+        List<ConsumerRecord<String, byte[]>> records = new ArrayList<>();
+        for (ConsumerRecord<String, byte[]> record :
+                consumer.poll(Duration.ofMillis(200)).records(topic)) {
+            if (expectedKey.equals(record.key())) {
+                records.add(record);
+            }
+        }
         return records;
     }
 }

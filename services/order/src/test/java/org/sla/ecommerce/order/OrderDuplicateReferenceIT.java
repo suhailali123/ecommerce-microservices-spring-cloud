@@ -11,8 +11,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.kafka.core.KafkaAdmin;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.test.web.servlet.MockMvc;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -43,8 +43,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "application.config.product-url=http://localhost:9002/api/v1/products",
         "application.config.payment-url=http://localhost:9003/api/v1/payments",
         "spring.security.oauth2.client.registration.order-service-worker.client-secret=test-secret",
-        "outbox.relay.fixed-delay=3600000"
+        "outbox.relay.fixed-delay-ms=3600000",
+        "outbox.relay.initial-delay-ms=3600000",
+        "compensation.retry.fixed-delay-ms=3600000",
+        "compensation.retry.initial-delay-ms=3600000"
 })
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class OrderDuplicateReferenceIT {
 
     @Container
@@ -60,11 +64,8 @@ class OrderDuplicateReferenceIT {
     private OrderRepository orderRepository;
     @MockitoBean
     private DownstreamServices downstream;
-
-    @DynamicPropertySource
-    static void properties(DynamicPropertyRegistry registry) {
-        registry.add("spring.kafka.bootstrap-servers", () -> "localhost:19092");
-    }
+    @MockitoBean
+    private KafkaAdmin kafkaAdmin;
 
     @BeforeEach
     void setUp() {

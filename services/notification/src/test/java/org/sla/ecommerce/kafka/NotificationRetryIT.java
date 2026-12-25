@@ -9,7 +9,6 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.common.TopicPartition;
-import org.apache.kafka.common.errors.TopicExistsException;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
@@ -28,12 +27,16 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.kafka.core.DefaultKafkaProducerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.core.ProducerFactory;
 import org.springframework.kafka.support.serializer.JsonSerializer;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.testcontainers.containers.KafkaContainer;
 import org.testcontainers.containers.MongoDBContainer;
@@ -48,7 +51,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.UUID;
-import java.util.concurrent.ExecutionException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -63,23 +65,35 @@ import static org.mockito.Mockito.*;
         "eureka.client.enabled=false",
         "management.tracing.enabled=false",
         "spring.data.mongodb.auto-index-creation=true",
-        "spring.kafka.consumer.auto-offset-reset=earliest"
+        "spring.kafka.consumer.auto-offset-reset=earliest",
+        "spring.kafka.consumer.properties.metadata.max.age.ms=1000",
+        "notification.kafka.order-topic-pattern=^order-topic-it-[a-f0-9]{32}$"
 })
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class NotificationRetryIT {
 
     @TestConfiguration
     static class KafkaTestConfiguration {
         @Bean
-        KafkaTemplate<Object, Object> testKafkaTemplate(
+        @Primary
+        DefaultKafkaProducerFactory<Object, Object> testKafkaProducerFactory(
                 @Value("${spring.kafka.bootstrap-servers}") String bootstrapServers
         ) {
-            return new KafkaTemplate<>(new DefaultKafkaProducerFactory<>(
+            return new DefaultKafkaProducerFactory<>(
                     Map.of(
                             ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers,
                             ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class,
                             ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, JsonSerializer.class
                     )
-            ));
+            );
+        }
+
+        @Bean
+        KafkaTemplate<Object, Object> testKafkaTemplate(
+                @Qualifier("testKafkaProducerFactory")
+                ProducerFactory<Object, Object> producerFactory
+        ) {
+            return new KafkaTemplate<>(producerFactory);
         }
     }
 
@@ -90,7 +104,8 @@ class NotificationRetryIT {
 
     @Container
     static final KafkaContainer kafka =
-            new KafkaContainer(DockerImageName.parse("confluentinc/cp-kafka:7.5.0"));
+            new KafkaContainer(DockerImageName.parse("confluentinc/cp-kafka:7.5.0"))
+                    .withStartupTimeout(Duration.ofSeconds(120));
 
     @DynamicPropertySource
     static void kafkaProperties(DynamicPropertyRegistry registry) {
@@ -105,38 +120,35 @@ class NotificationRetryIT {
     private MongoTemplate mongoTemplate;
     @MockitoBean
     private EmailService emailService;
+    private String sourceTopic;
+    private String dltTopic;
 
     @BeforeEach
     void clearNotificationsAndEnsureTopics() throws Exception {
         notificationRepository.deleteAll();
         mongoTemplate.dropCollection("processed_events");
+        sourceTopic = "order-topic-it-" + UUID.randomUUID().toString().replace("-", "");
+        dltTopic = sourceTopic + ".DLT";
         try (AdminClient admin = admin()) {
-            try {
-                admin.createTopics(List.of(
-                        new NewTopic("order-topic", 1, (short) 1),
-                        new NewTopic("order-topic.DLT", 1, (short) 1),
-                        new NewTopic("payment-topic", 1, (short) 1),
-                        new NewTopic("payment-topic.DLT", 1, (short) 1)
-                )).all().get();
-            } catch (ExecutionException ex) {
-                if (!(ex.getCause() instanceof TopicExistsException)) {
-                    throw ex;
-                }
-            }
+            admin.createTopics(List.of(
+                    new NewTopic(sourceTopic, 1, (short) 1),
+                    new NewTopic(dltTopic, 1, (short) 1)
+            )).all().get();
         }
     }
 
     @Test
     void malformedOrderJsonIsDeadLetteredAndConsumerGroupCatchesUp() throws Exception {
         try (KafkaConsumer<String, byte[]> dltConsumer = dltConsumer()) {
-            dltConsumer.subscribe(List.of("order-topic.DLT"));
+            dltConsumer.subscribe(List.of(dltTopic));
             awaitAssignment(dltConsumer);
-            awaitConsumerReady("orderGroup");
+            awaitConsumerReady("orderGroup", sourceTopic);
 
-            sendMalformedOrder("malformed-" + UUID.randomUUID());
+            String key = "malformed-" + UUID.randomUUID();
+            sendMalformedOrder(sourceTopic, key);
 
-            assertThat(consumeUntil(dltConsumer, 1)).hasSize(1);
-            awaitConsumerGroupCaughtUp("orderGroup", "order-topic");
+            assertThat(consumeUntil(dltConsumer, dltTopic, key)).hasSize(1);
+            awaitConsumerGroupCaughtUp("orderGroup", sourceTopic);
         }
     }
 
@@ -149,14 +161,14 @@ class NotificationRetryIT {
                 );
 
         try (KafkaConsumer<String, byte[]> dltConsumer = dltConsumer()) {
-            dltConsumer.subscribe(List.of("order-topic.DLT"));
+            dltConsumer.subscribe(List.of(dltTopic));
             awaitAssignment(dltConsumer);
-            awaitConsumerReady("orderGroup");
+            awaitConsumerReady("orderGroup", sourceTopic);
 
-            kafkaTemplate.send("order-topic", reference, order(reference, false)).get();
+            kafkaTemplate.send(sourceTopic, reference, order(reference, false)).get();
 
-            assertThat(consumeUntil(dltConsumer, 1)).hasSize(1);
-            await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+            assertThat(consumeUntil(dltConsumer, dltTopic, reference)).hasSize(1);
+            await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
                     verify(emailService, times(4)).sendOrderConfirmationEmail(
                             anyString(), anyString(), any(), eq(reference), anyList()
                     )
@@ -172,13 +184,13 @@ class NotificationRetryIT {
     void nullPointerExceptionIsDeadLetteredWithoutEmailRetry() throws Exception {
         String reference = "ORD-NPE-" + UUID.randomUUID();
         try (KafkaConsumer<String, byte[]> dltConsumer = dltConsumer()) {
-            dltConsumer.subscribe(List.of("order-topic.DLT"));
+            dltConsumer.subscribe(List.of(dltTopic));
             awaitAssignment(dltConsumer);
-            awaitConsumerReady("orderGroup");
+            awaitConsumerReady("orderGroup", sourceTopic);
 
-            kafkaTemplate.send("order-topic", reference, order(reference, true)).get();
+            kafkaTemplate.send(sourceTopic, reference, order(reference, true)).get();
 
-            assertThat(consumeUntil(dltConsumer, 1)).hasSize(1);
+            assertThat(consumeUntil(dltConsumer, dltTopic, reference)).hasSize(1);
         }
         verifyNoInteractions(emailService);
     }
@@ -192,13 +204,13 @@ class NotificationRetryIT {
                 );
 
         try (KafkaConsumer<String, byte[]> dltConsumer = dltConsumer()) {
-            dltConsumer.subscribe(List.of("order-topic.DLT"));
+            dltConsumer.subscribe(List.of(dltTopic));
             awaitAssignment(dltConsumer);
-            awaitConsumerReady("orderGroup");
+            awaitConsumerReady("orderGroup", sourceTopic);
 
-            kafkaTemplate.send("order-topic", reference, order(reference, false)).get();
+            kafkaTemplate.send(sourceTopic, reference, order(reference, false)).get();
 
-            assertThat(consumeUntil(dltConsumer, 1)).hasSize(1);
+            assertThat(consumeUntil(dltConsumer, dltTopic, reference)).hasSize(1);
         }
         verify(emailService, times(1)).sendOrderConfirmationEmail(
                 anyString(), anyString(), any(), eq(reference), anyList()
@@ -217,7 +229,7 @@ class NotificationRetryIT {
         assertThat(index.isSparse()).isTrue();
     }
 
-    private void sendMalformedOrder(String key) throws Exception {
+    private void sendMalformedOrder(String topic, String key) throws Exception {
         Properties properties = new Properties();
         properties.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, kafka.getBootstrapServers());
         properties.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
@@ -225,7 +237,7 @@ class NotificationRetryIT {
                 org.apache.kafka.common.serialization.ByteArraySerializer.class.getName());
         try (var producer = new org.apache.kafka.clients.producer.KafkaProducer<String, byte[]>(properties)) {
             producer.send(new org.apache.kafka.clients.producer.ProducerRecord<>(
-                    "order-topic", key, "{not-json".getBytes(java.nio.charset.StandardCharsets.UTF_8)
+                    topic, key, "{not-json".getBytes(java.nio.charset.StandardCharsets.UTF_8)
             )).get();
         }
     }
@@ -246,13 +258,13 @@ class NotificationRetryIT {
         properties.put(ConsumerConfig.GROUP_ID_CONFIG, "notification-dlt-it-" + UUID.randomUUID());
         properties.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
         properties.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
-        properties.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "latest");
+        properties.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
         properties.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
         return new KafkaConsumer<>(properties);
     }
 
     private static void awaitAssignment(KafkaConsumer<String, byte[]> consumer) {
-        await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
             consumer.poll(Duration.ofMillis(200));
             assertThat(consumer.assignment()).isNotEmpty();
         });
@@ -260,28 +272,37 @@ class NotificationRetryIT {
 
     private static List<ConsumerRecord<String, byte[]>> consumeUntil(
             KafkaConsumer<String, byte[]> consumer,
-            int count
+            String topic,
+            String expectedKey
     ) {
         List<ConsumerRecord<String, byte[]>> records = new ArrayList<>();
-        await().atMost(Duration.ofSeconds(40)).untilAsserted(() -> {
-            consumer.poll(Duration.ofMillis(250)).records("order-topic.DLT").forEach(records::add);
-            assertThat(records).hasSize(count);
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
+            for (ConsumerRecord<String, byte[]> record :
+                    consumer.poll(Duration.ofMillis(250)).records(topic)) {
+                if (expectedKey.equals(record.key())) {
+                    records.add(record);
+                }
+            }
+            assertThat(records).hasSize(1);
         });
         return records;
     }
 
-    private void awaitConsumerReady(String groupId) {
+    private void awaitConsumerReady(String groupId, String topic) {
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
             try (AdminClient admin = admin()) {
                 var group = admin.describeConsumerGroups(List.of(groupId))
                         .describedGroups().get(groupId).get();
-                assertThat(group.members()).isNotEmpty();
+                assertThat(group.members().stream()
+                        .flatMap(member -> member.assignment().topicPartitions().stream())
+                        .anyMatch(partition -> partition.topic().equals(topic)))
+                        .isTrue();
             }
         });
     }
 
     private void awaitConsumerGroupCaughtUp(String groupId, String topic) {
-        await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
             try (AdminClient admin = admin()) {
                 TopicPartition partition = new TopicPartition(topic, 0);
                 var committed = admin.listConsumerGroupOffsets(groupId)

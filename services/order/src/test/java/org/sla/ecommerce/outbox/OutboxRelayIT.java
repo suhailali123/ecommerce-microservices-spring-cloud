@@ -25,7 +25,11 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.core.DefaultKafkaProducerFactory;
+import org.springframework.kafka.core.ProducerFactory;
 import org.springframework.kafka.support.serializer.JsonSerializer;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.context.annotation.Primary;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -59,21 +63,34 @@ import static org.awaitility.Awaitility.await;
         "application.config.product-url=http://localhost:9002/api/v1/products",
         "application.config.payment-url=http://localhost:9003/api/v1/payments",
         "spring.security.oauth2.client.registration.order-service-worker.client-secret=test-secret",
-        "outbox.relay.fixed-delay=3600000"
+        "outbox.relay.fixed-delay-ms=3600000",
+        "outbox.relay.initial-delay-ms=3600000",
+        "compensation.retry.fixed-delay-ms=3600000",
+        "compensation.retry.initial-delay-ms=3600000"
 })
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class OutboxRelayIT {
 
     @TestConfiguration
     static class KafkaTestConfiguration {
         @Bean
-        KafkaTemplate<String, org.sla.ecommerce.kafka.OrderConfirmation> testKafkaTemplate(
+        @Primary
+        DefaultKafkaProducerFactory<String, org.sla.ecommerce.kafka.OrderConfirmation> testKafkaProducerFactory(
                 @Value("${spring.kafka.bootstrap-servers}") String bootstrapServers
         ) {
-            return new KafkaTemplate<>(new DefaultKafkaProducerFactory<>(
+            return new DefaultKafkaProducerFactory<>(
                     java.util.Map.of(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers),
                     new StringSerializer(),
                     new JsonSerializer<>()
-            ));
+            );
+        }
+
+        @Bean
+        KafkaTemplate<String, org.sla.ecommerce.kafka.OrderConfirmation> testKafkaTemplate(
+                @Qualifier("testKafkaProducerFactory")
+                ProducerFactory<String, org.sla.ecommerce.kafka.OrderConfirmation> producerFactory
+        ) {
+            return new KafkaTemplate<>(producerFactory);
         }
     }
 
@@ -84,7 +101,8 @@ class OutboxRelayIT {
 
     @Container
     static final KafkaContainer kafka =
-            new KafkaContainer(DockerImageName.parse("confluentinc/cp-kafka:7.5.0"));
+            new KafkaContainer(DockerImageName.parse("confluentinc/cp-kafka:7.5.0"))
+                    .withStartupTimeout(Duration.ofSeconds(120));
 
     @DynamicPropertySource
     static void kafkaProperties(DynamicPropertyRegistry registry) {
@@ -113,14 +131,16 @@ class OutboxRelayIT {
 
     @Test
     void publishesPendingEventWithAggregateKeyAndMarksItPublished() throws Exception {
-        OutboxEvent event = saveEvent("key-published");
+        String topic = topicName();
+        OutboxEvent event = saveEvent(topic, "key-published");
         try (KafkaConsumer<String, byte[]> consumer = consumer()) {
-            consumer.subscribe(List.of("order-topic"));
+            consumer.subscribe(List.of(topic));
             awaitAssignment(consumer);
 
             scheduler.publishPendingEvents();
 
-            List<ConsumerRecord<String, byte[]>> records = consumeUntil(consumer, 1);
+            List<ConsumerRecord<String, byte[]>> records =
+                    consumeUntil(consumer, topic, List.of("key-published"));
             assertThat(records).hasSize(1);
             assertThat(records.get(0).key()).isEqualTo("key-published");
         }
@@ -131,9 +151,10 @@ class OutboxRelayIT {
 
     @Test
     void failedSendStaysPendingWithBackoffAndPublishesWhenKafkaRecovers() throws Exception {
-        OutboxEvent event = saveEvent("key-retry");
+        String topic = topicName();
+        OutboxEvent event = saveEvent(topic, "key-retry");
         doReturn(CompletableFuture.failedFuture(new IllegalStateException("broker unavailable")))
-                .when(kafkaTemplate).send(eq("order-topic"), eq("key-retry"), any());
+                .when(kafkaTemplate).send(eq(topic), eq("key-retry"), any());
 
         scheduler.publishPendingEvents();
 
@@ -146,10 +167,10 @@ class OutboxRelayIT {
         repository.saveAndFlush(failedAttempt);
         reset(kafkaTemplate);
         try (KafkaConsumer<String, byte[]> consumer = consumer()) {
-            consumer.subscribe(List.of("order-topic"));
+            consumer.subscribe(List.of(topic));
             awaitAssignment(consumer);
             scheduler.publishPendingEvents();
-            assertThat(consumeUntil(consumer, 1)).hasSize(1);
+            assertThat(consumeUntil(consumer, topic, List.of("key-retry"))).hasSize(1);
         }
         assertThat(repository.findById(event.getId()).orElseThrow().getStatus())
                 .isEqualTo(OutboxStatus.PUBLISHED);
@@ -157,8 +178,9 @@ class OutboxRelayIT {
 
     @Test
     void unreadablePayloadIsFailedImmediately() {
+        String topic = topicName();
         OutboxEvent event = OutboxEvent.pending(
-                "Order", "bad-payload", "OrderConfirmation", "order-topic", "{"
+                "Order", "bad-payload", "OrderConfirmation", topic, "{"
         );
         event = repository.saveAndFlush(event);
 
@@ -171,21 +193,22 @@ class OutboxRelayIT {
 
     @Test
     void concurrentRelaysPublishEachLockedEventOnce() throws Exception {
+        String topic = topicName();
         List<String> expectedKeys = new ArrayList<>();
         for (int i = 0; i < 50; i++) {
             String key = "concurrent-" + i;
             expectedKeys.add(key);
-            saveEvent(key);
+            saveEvent(topic, key);
         }
 
         try (KafkaConsumer<String, byte[]> consumer = consumer()) {
-            consumer.subscribe(List.of("order-topic"));
+            consumer.subscribe(List.of(topic));
             awaitAssignment(consumer);
             CompletableFuture<Void> first = CompletableFuture.runAsync(scheduler::publishPendingEvents);
             CompletableFuture<Void> second = CompletableFuture.runAsync(scheduler::publishPendingEvents);
             CompletableFuture.allOf(first, second).join();
 
-            List<ConsumerRecord<String, byte[]>> records = consumeUntil(consumer, 50);
+            List<ConsumerRecord<String, byte[]>> records = consumeUntil(consumer, topic, expectedKeys);
             assertThat(records).hasSize(50);
             assertThat(records).extracting(ConsumerRecord::key)
                     .containsExactlyInAnyOrderElementsOf(expectedKeys);
@@ -194,12 +217,13 @@ class OutboxRelayIT {
 
     @Test
     void purgeRemovesOnlyPublishedEventsOlderThanSevenDays() {
-        OutboxEvent old = saveEvent("old");
+        String topic = topicName();
+        OutboxEvent old = saveEvent(topic, "old");
         old.setStatus(OutboxStatus.PUBLISHED);
         old.setPublishedAt(LocalDateTime.now().minusDays(8));
         repository.saveAndFlush(old);
 
-        OutboxEvent recent = saveEvent("recent");
+        OutboxEvent recent = saveEvent(topic, "recent");
         recent.setStatus(OutboxStatus.PUBLISHED);
         recent.setPublishedAt(LocalDateTime.now().minusDays(6));
         repository.saveAndFlush(recent);
@@ -210,13 +234,13 @@ class OutboxRelayIT {
         assertThat(repository.findById(recent.getId())).isPresent();
     }
 
-    private OutboxEvent saveEvent(String key) {
+    private OutboxEvent saveEvent(String topic, String key) {
         try {
             return repository.saveAndFlush(OutboxEvent.pending(
                     "Order",
                     key,
                     "OrderConfirmation",
-                    "order-topic",
+                    topic,
                     objectMapper.writeValueAsString(new OrderConfirmation(
                             key,
                             BigDecimal.TEN,
@@ -236,19 +260,25 @@ class OutboxRelayIT {
         properties.put(ConsumerConfig.GROUP_ID_CONFIG, "outbox-it-" + UUID.randomUUID());
         properties.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
         properties.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
-        properties.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "latest");
+        properties.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
         properties.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
         return new KafkaConsumer<>(properties);
     }
 
     private static List<ConsumerRecord<String, byte[]>> consumeUntil(
             KafkaConsumer<String, byte[]> consumer,
-            int expectedCount
+            String topic,
+            List<String> expectedKeys
     ) {
         List<ConsumerRecord<String, byte[]>> records = new ArrayList<>();
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
-            consumer.poll(Duration.ofMillis(250)).records("order-topic").forEach(records::add);
-            assertThat(records).hasSize(expectedCount);
+            for (ConsumerRecord<String, byte[]> record :
+                    consumer.poll(Duration.ofMillis(250)).records(topic)) {
+                if (expectedKeys.contains(record.key())) {
+                    records.add(record);
+                }
+            }
+            assertThat(records).hasSize(expectedKeys.size());
         });
         return records;
     }
@@ -258,5 +288,9 @@ class OutboxRelayIT {
             consumer.poll(Duration.ofMillis(250));
             assertThat(consumer.assignment()).isNotEmpty();
         });
+    }
+
+    private static String topicName() {
+        return "order-outbox-it-" + UUID.randomUUID().toString().replace("-", "");
     }
 }

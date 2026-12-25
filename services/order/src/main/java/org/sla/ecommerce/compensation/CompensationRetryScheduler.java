@@ -28,7 +28,10 @@ public class CompensationRetryScheduler {
     @Value("${compensation.max-attempts:20}")
     private int maxAttempts;
 
-    @Scheduled(cron = "0 * * * * *")
+    @Scheduled(
+            fixedDelayString = "${compensation.retry.fixed-delay-ms:60000}",
+            initialDelayString = "${compensation.retry.initial-delay-ms:60000}"
+    )
     @Transactional
     public void retryPendingCompensations() {
         for (CompensationTask task : repository.lockPendingBatch()) {

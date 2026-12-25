@@ -24,7 +24,10 @@ public class OutboxRelayScheduler {
     private final KafkaTemplate<String, OrderConfirmation> kafkaTemplate;
     private final ObjectMapper objectMapper;
 
-    @Scheduled(fixedDelayString = "${outbox.relay.fixed-delay:2000}")
+    @Scheduled(
+            fixedDelayString = "${outbox.relay.fixed-delay-ms:2000}",
+            initialDelayString = "${outbox.relay.initial-delay-ms:0}"
+    )
     @Transactional
     public void publishPendingEvents() {
         for (OutboxEvent event : repository.lockPendingBatch()) {

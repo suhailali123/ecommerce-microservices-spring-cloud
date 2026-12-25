@@ -8,6 +8,9 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Import;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.kafka.core.KafkaAdmin;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -28,8 +31,12 @@ import static org.assertj.core.api.Assertions.assertThat;
         "application.config.product-url=http://localhost:9002/api/v1/products",
         "application.config.payment-url=http://localhost:9003/api/v1/payments",
         "spring.security.oauth2.client.registration.order-service-worker.client-secret=test-secret",
-        "outbox.relay.fixed-delay=3600000"
+        "outbox.relay.fixed-delay-ms=3600000",
+        "outbox.relay.initial-delay-ms=3600000",
+        "compensation.retry.fixed-delay-ms=3600000",
+        "compensation.retry.initial-delay-ms=3600000"
 })
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class CompensationTaskTransactionIT {
 
     @Container
@@ -42,6 +49,8 @@ class CompensationTaskTransactionIT {
     private CompensationTaskRepository repository;
     @Autowired
     private PlatformTransactionManager transactionManager;
+    @MockitoBean
+    private KafkaAdmin kafkaAdmin;
 
     @Test
     void compensationTaskSurvivesRollbackOfCallingTransaction() {
